@@ -99,8 +99,8 @@ jobs:
         run: cargo check -p fluree-db-server --no-default-features --features native --locked
 
   test:
-    # 8 cores / 32 GB: the workspace compile and nextest run are the CI critical path.
-    runs-on: ci-cd-large
+    # Use a standard hosted runner available to this fork.
+    runs-on: ubuntu-24.04
     # Backstop so a hung/deadlocked test can never hold a runner for the full
     # 6h default again. Per-test kills are handled by `slow-timeout` in
     # `.config/nextest.toml`; this is the job-level safety net.
