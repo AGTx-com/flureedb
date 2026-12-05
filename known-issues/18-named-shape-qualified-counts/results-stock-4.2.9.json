@@ -1,0 +1,176 @@
+{
+  "version": "fluree 4.2.9",
+  "binary_sha256": "3b8d19e649a695dc29c4a040f3df59ec5bca5efc0a614c6de7e07b358601716a",
+  "selection": "both",
+  "results": [
+    {
+      "case": "named / max: one role plus one non-role",
+      "expected": "pass",
+      "actual": "reject",
+      "matches": false
+    },
+    {
+      "case": "named / max: two roles",
+      "expected": "reject",
+      "actual": "reject",
+      "matches": true
+    },
+    {
+      "case": "named / min: one role plus one non-role",
+      "expected": "reject",
+      "actual": "pass",
+      "matches": false
+    },
+    {
+      "case": "named / min: two roles",
+      "expected": "pass",
+      "actual": "pass",
+      "matches": true
+    },
+    {
+      "case": "named-property-only / max: one role plus one non-role",
+      "expected": "pass",
+      "actual": "pass",
+      "matches": true
+    },
+    {
+      "case": "named-property-only / max: two roles",
+      "expected": "reject",
+      "actual": "reject",
+      "matches": true
+    },
+    {
+      "case": "named-property-only / min: one role plus one non-role",
+      "expected": "reject",
+      "actual": "reject",
+      "matches": true
+    },
+    {
+      "case": "named-property-only / min: two roles",
+      "expected": "pass",
+      "actual": "pass",
+      "matches": true
+    },
+    {
+      "case": "inline / max: one role plus one non-role",
+      "expected": "pass",
+      "actual": "pass",
+      "matches": true
+    },
+    {
+      "case": "inline / max: two roles",
+      "expected": "reject",
+      "actual": "reject",
+      "matches": true
+    },
+    {
+      "case": "inline / min: one role plus one non-role",
+      "expected": "reject",
+      "actual": "reject",
+      "matches": true
+    },
+    {
+      "case": "inline / min: two roles",
+      "expected": "pass",
+      "actual": "pass",
+      "matches": true
+    },
+    {
+      "case": "inline-with-kind / max: one role plus one non-role",
+      "expected": "pass",
+      "actual": "reject",
+      "matches": false
+    },
+    {
+      "case": "inline-with-kind / max: two roles",
+      "expected": "reject",
+      "actual": "reject",
+      "matches": true
+    },
+    {
+      "case": "inline-with-kind / min: one role plus one non-role",
+      "expected": "reject",
+      "actual": "pass",
+      "matches": false
+    },
+    {
+      "case": "inline-with-kind / min: two roles",
+      "expected": "pass",
+      "actual": "pass",
+      "matches": true
+    },
+    {
+      "case": "named-wrapper / decimal",
+      "expected": "pass",
+      "actual": "reject",
+      "matches": false
+    },
+    {
+      "case": "named-wrapper / text",
+      "expected": "pass",
+      "actual": "reject",
+      "matches": false
+    },
+    {
+      "case": "named-wrapper / boolean",
+      "expected": "reject",
+      "actual": "reject",
+      "matches": true
+    },
+    {
+      "case": "named / decimal",
+      "expected": "pass",
+      "actual": "pass",
+      "matches": true
+    },
+    {
+      "case": "named / text",
+      "expected": "pass",
+      "actual": "pass",
+      "matches": true
+    },
+    {
+      "case": "named / boolean",
+      "expected": "reject",
+      "actual": "reject",
+      "matches": true
+    },
+    {
+      "case": "inline / decimal",
+      "expected": "pass",
+      "actual": "pass",
+      "matches": true
+    },
+    {
+      "case": "inline / text",
+      "expected": "pass",
+      "actual": "pass",
+      "matches": true
+    },
+    {
+      "case": "inline / boolean",
+      "expected": "reject",
+      "actual": "reject",
+      "matches": true
+    },
+    {
+      "case": "direct / decimal",
+      "expected": "pass",
+      "actual": "pass",
+      "matches": true
+    },
+    {
+      "case": "direct / text",
+      "expected": "reject",
+      "actual": "reject",
+      "matches": true
+    },
+    {
+      "case": "direct / boolean",
+      "expected": "reject",
+      "actual": "reject",
+      "matches": true
+    }
+  ],
+  "wrong_outcomes": 6
+}
