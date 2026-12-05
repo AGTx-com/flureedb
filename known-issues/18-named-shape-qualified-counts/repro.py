@@ -79,7 +79,7 @@ def run(binary, selection):
                 [binary, "server", "run", "--memory", "--listen-addr", f"127.0.0.1:{port}"],
                 cwd=work, env=dict(os.environ, NO_COLOR="1"), stdout=log, stderr=log)
             try:
-                for _ in range(200):
+                for _ in range(1200):
                     if process.poll() is not None:
                         raise RuntimeError("server exited: " + (Path(work) / "server.log").read_text())
                     try:
@@ -89,7 +89,7 @@ def run(binary, selection):
                         pass
                     time.sleep(0.05)
                 else:
-                    raise RuntimeError("server did not become ready")
+                    raise RuntimeError("server did not become ready within 60s: " + (Path(work) / "server.log").read_text())
 
                 if selection in ("18", "both"):
                     for variant, qualifier, definition in [

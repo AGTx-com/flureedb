@@ -1,6 +1,6 @@
 # 19. A named logical wrapper rejects conforming literal values
 
-Confirmed 4 December 2026 on stock Fluree DB v4.2.9 (`3b8d19e649a6`), over HTTP. **Not fixed.** No engine changes are included.
+Confirmed 4 December 2026 on stock Fluree DB v4.2.9 (`3b8d19e649a6`), over HTTP. **Fixed in `BUG19_FIX_COMMIT`, with guards in `LITERAL_GUARD_COMMIT` for unsupported literal constraints.** The original binary observations below are retained as before-fix evidence.
 
 **Severity:** wrong refusals. A decimal or string satisfying a named `sh:or` wrapper is refused when a property reaches that wrapper through `sh:node`.
 
@@ -45,13 +45,17 @@ Source inspected at `main` `2c7d41d`:
 
 [SHACL `sh:node`](https://www.w3.org/TR/shacl/#NodeConstraintComponent) requires conformance to the referenced shape. [SHACL `sh:or`](https://www.w3.org/TR/shacl/#OrConstraintComponent) accepts a value conforming to at least one alternative. A literal is a valid focus for datatype constraints; naming the logical wrapper does not change that.
 
-## Proposed fix and workaround
+## Fix and limits
 
-Resolve the complete referenced shape for literal focus values as well as IRI/blank-node values, evaluating its logical and value constraints with the original datatype and language. The existing literal-focus validation machinery is relevant, but a fix must preserve recursion guards, shape deactivation and violation propagation. Test valid and invalid literals, named wrapper chains and applicable logical operators. No fix is implemented by this record.
+`BUG19_FIX_COMMIT` resolves the complete compiled node shape for literal focus values, preserving datatype and language through logical wrappers. Literal validation now honors deactivation, uses the existing recursion convention with a term-aware guard, and checks required property values as well as minimum counts.
 
-For this exact example, place the `sh:or` directly on the property, using named datatype members or inline datatype shapes. Both forms were measured. Do not generalize that workaround to mixed value/property constraints: [bug 18](18-named-shape-qualified-counts.md) also affects inline mixed shapes.
+[JSON-LD regression tests](../fluree-db-api/src/shacl_tests/bug19_regressions.rs) cover decimal/string acceptance, boolean rejection, wrapper chains, datatype controls, language tags, deactivation, recursion, `sh:not`, `sh:xone`, and mixed literal value/property constraints. The original wrapper regressions failed before the fix. The HTTP reproduction covers the original SPARQL-input cases.
 
-Not measured here: year datatypes, language-tagged strings, other logical operators, indexing/restart transitions, incremental model edits, JSON-LD input or concurrency. Earlier exploratory state-dependent observations are not treated as a separate confirmed cause.
+Review found that the existing literal evaluator cannot execute SPARQL constraints or traverse paths that may reach nodes from a literal. These now produce explicit validation failures, including under `sh:not`, with the outer reporting severity and graph validation mode. Deactivated constraints are skipped. Plain forward predicates, forward-first sequences, all-forward alternatives and qualifying one-or-more paths are safely recognized as empty. Inverse and zero-length literal paths remain unsupported; this change does not implement them. The same explicit failure handling also applies to top-level literal targets; direct path-bearing nested shapes keep their pre-existing route. `ConstraintFailure` now carries a `ConstraintFailureKind` field, so source consumers constructing that public Rust struct must supply the kind.
+
+For an older binary, placing `sh:or` directly on the property using named datatype members or inline datatype shapes still avoids this exact wrapper defect. Do not generalize that workaround to [bug 18](18-named-shape-qualified-counts.md).
+
+Cross-ledger sources, indexing/restart transitions, incremental model edits and concurrency are outside this qualification.
 
 ## Reproduction and evidence
 
@@ -64,3 +68,7 @@ The shared reproduction uses only Python 3's standard library and a temporary lo
 - [Stock v4.2.9 combined results](18-named-shape-qualified-counts/results-stock-4.2.9.json).
 
 The files include binary SHA-256 hashes and passing controls. These runs document existing failures; they do not qualify a fix or an application workflow.
+
+## Fixed-build verification
+
+See [the fixed-build HTTP results](18-named-shape-qualified-counts/results-fixed.json) for the exact binary SHA-256 and all 28 outcomes. The final build uses `CARGO_PROFILE_DEV_DEBUG=0 CARGO_INCREMENTAL=0 cargo build -p fluree-db-cli --no-default-features --features server,shacl` with Rust 1.97.0. All 28 HTTP cases pass. API and SHACL library unit suites with `fluree-db-api/shacl` enabled pass 1,043 tests, with one pre-existing ignored test. Scoped Clippy (`--lib --tests`, `-D warnings`), workspace formatting and an independent code review also pass.

@@ -321,13 +321,13 @@ impl ShaclEngine {
         self
     }
 
-    /// Record an `sh:sparql` constraint that cannot run (its query does not
-    /// parse, lower or plan) in `failures`, with its shape's severity (or,
+    /// Record a constraint that cannot run (an unsupported literal path or
+    /// a SPARQL query that cannot parse, lower, plan or bind) with its severity (or,
     /// when the shape is checked as a nested shape, the outermost reporting
     /// shape's), instead of raising it; validation continues with the shape's other
     /// constraints. For a caller that applies severity and validation mode to
     /// such a failure (the transaction path). Without it the failure is
-    /// raised as `ShaclError::SparqlConstraint`.
+    /// raised as the corresponding `ShaclError`.
     pub fn with_constraint_failures(
         mut self,
         failures: Arc<crate::sparql::ConstraintFailures>,
