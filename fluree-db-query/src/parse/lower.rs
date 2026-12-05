@@ -15,6 +15,7 @@ use super::encode::{IriEncoder, NoEncoder};
 use super::error::{ParseError, Result};
 use crate::binding::Binding;
 use crate::context::WellKnownDatatypes;
+use crate::ir::path_automaton::PathExpression;
 use crate::ir::triple::{Ref, Term, TriplePattern};
 use crate::ir::ReasoningConfig;
 use crate::ir::{AggregateFn, AggregateSpec, InputSemantics};
@@ -665,13 +666,37 @@ fn lower_path_to_patterns<E: IriEncoder>(
             // Composite (sequence) inner — `(p1/p2/…)+` — each hop follows the
             // whole sub-path.
             if let UnresolvedPathExpr::Sequence(steps) = core {
-                let composite = extract_composite_path_steps(steps, encoder)?;
+                let composite = match extract_composite_path_steps(steps, encoder) {
+                    Ok(steps) => steps,
+                    Err(_) => {
+                        return Ok(vec![Pattern::PropertyPath(
+                            PropertyPathPattern::new_expression(
+                                pp_subject,
+                                resolve_path_expression(core, encoder)?,
+                                modifier,
+                                pp_object,
+                            ),
+                        )])
+                    }
+                };
                 return Ok(vec![Pattern::PropertyPath(
                     PropertyPathPattern::new_composite(pp_subject, composite, modifier, pp_object),
                 )]);
             }
 
-            let iris = extract_transitive_predicate_iris(core)?;
+            let iris = match extract_transitive_predicate_iris(core) {
+                Ok(iris) => iris,
+                Err(_) => {
+                    return Ok(vec![Pattern::PropertyPath(
+                        PropertyPathPattern::new_expression(
+                            pp_subject,
+                            resolve_path_expression(core, encoder)?,
+                            modifier,
+                            pp_object,
+                        ),
+                    )])
+                }
+            };
             let mut predicates = Vec::with_capacity(iris.len());
             for iri in iris {
                 predicates.push(
@@ -691,19 +716,8 @@ fn lower_path_to_patterns<E: IriEncoder>(
             UnresolvedPathExpr::OneOrMore(tp_inner)
             | UnresolvedPathExpr::ZeroOrMore(tp_inner)
             | UnresolvedPathExpr::ZeroOrOne(tp_inner) => {
-                let iri = expect_simple_iri(tp_inner)?;
-                let modifier = match inner.as_ref() {
-                    UnresolvedPathExpr::OneOrMore(_) => PathModifier::OneOrMore,
-                    UnresolvedPathExpr::ZeroOrOne(_) => PathModifier::ZeroOrOne,
-                    _ => PathModifier::ZeroOrMore,
-                };
-                let predicate = encoder
-                    .encode_iri(iri)
-                    .ok_or_else(|| ParseError::UnknownNamespace(iri.to_string()))?;
-                // Swap subject/object for inverse traversal
-                Ok(vec![Pattern::PropertyPath(PropertyPathPattern::new(
-                    o, predicate, modifier, s,
-                ))])
+                let _ = tp_inner;
+                lower_path_to_patterns(object, inner, subject, encoder, vars, pp_counter)
             }
             // Simple inverse: ^p → Triple with s/o swapped
             _ => {
@@ -1031,6 +1045,24 @@ fn lower_sequence_step_pattern<E: IriEncoder>(
     next: &Ref,
     encoder: &E,
 ) -> Result<Pattern> {
+    if let UnresolvedPathExpr::OneOrMore(inner)
+    | UnresolvedPathExpr::ZeroOrMore(inner)
+    | UnresolvedPathExpr::ZeroOrOne(inner) = step
+    {
+        if expect_simple_iri(inner).is_err() {
+            let modifier = match step {
+                UnresolvedPathExpr::OneOrMore(_) => PathModifier::OneOrMore,
+                UnresolvedPathExpr::ZeroOrMore(_) => PathModifier::ZeroOrMore,
+                _ => PathModifier::ZeroOrOne,
+            };
+            return Ok(Pattern::PropertyPath(PropertyPathPattern::new_expression(
+                prev.clone(),
+                resolve_path_expression(inner, encoder)?,
+                modifier,
+                next.clone(),
+            )));
+        }
+    }
     match step {
         UnresolvedPathExpr::Iri(iri) => {
             let p = Ref::Iri(iri.clone());
@@ -1077,27 +1109,28 @@ fn lower_sequence_step_pattern<E: IriEncoder>(
             UnresolvedPathExpr::OneOrMore(tp_inner)
             | UnresolvedPathExpr::ZeroOrMore(tp_inner)
             | UnresolvedPathExpr::ZeroOrOne(tp_inner) => {
-                if prev.is_bound() && next.is_bound() {
-                    return Err(ParseError::InvalidWhere(
-                        "Property path requires at least one variable (cannot have both subject and object as constants)"
-                            .to_string(),
-                    ));
-                }
-                let iri = expect_simple_iri(tp_inner)?;
                 let modifier = match inner.as_ref() {
                     UnresolvedPathExpr::OneOrMore(_) => PathModifier::OneOrMore,
                     UnresolvedPathExpr::ZeroOrOne(_) => PathModifier::ZeroOrOne,
                     _ => PathModifier::ZeroOrMore,
                 };
-                let predicate = encoder
-                    .encode_iri(iri)
-                    .ok_or_else(|| ParseError::UnknownNamespace(iri.to_string()))?;
-                Ok(Pattern::PropertyPath(PropertyPathPattern::new(
-                    next.clone(),
-                    predicate,
-                    modifier,
-                    prev.clone(),
-                )))
+                let pattern = match expect_simple_iri(tp_inner) {
+                    Ok(iri) => PropertyPathPattern::new(
+                        next.clone(),
+                        encoder
+                            .encode_iri(iri)
+                            .ok_or_else(|| ParseError::UnknownNamespace(iri.to_string()))?,
+                        modifier,
+                        prev.clone(),
+                    ),
+                    Err(_) => PropertyPathPattern::new_expression(
+                        next.clone(),
+                        resolve_path_expression(tp_inner, encoder)?,
+                        modifier,
+                        prev.clone(),
+                    ),
+                };
+                Ok(Pattern::PropertyPath(pattern))
             }
             other => Err(ParseError::InvalidWhere(format!(
                 "Sequence (/) steps must be simple predicates, inverse simple predicates (^ex:p), \
@@ -1285,6 +1318,47 @@ fn lower_select_computations<'a, E: IriEncoder>(
         }
     }
     Ok((post_binds, aliases))
+}
+
+/// Resolve the same repeated-unit language on the JSON-LD surface.
+fn resolve_path_expression(
+    path: &UnresolvedPathExpr,
+    encoder: &impl IriEncoder,
+) -> Result<PathExpression> {
+    Ok(match path {
+        UnresolvedPathExpr::Iri(iri) => PathExpression::Predicate(
+            encoder
+                .encode_iri(iri)
+                .ok_or_else(|| ParseError::UnknownNamespace(iri.to_string()))?,
+        ),
+        UnresolvedPathExpr::Inverse(inner) => {
+            PathExpression::Inverse(Box::new(resolve_path_expression(inner, encoder)?))
+        }
+        UnresolvedPathExpr::Sequence(parts) => PathExpression::Sequence(
+            parts
+                .iter()
+                .map(|p| resolve_path_expression(p, encoder))
+                .collect::<Result<_>>()?,
+        ),
+        UnresolvedPathExpr::Alternative(parts) => PathExpression::Alternative(
+            parts
+                .iter()
+                .map(|p| resolve_path_expression(p, encoder))
+                .collect::<Result<_>>()?,
+        ),
+        UnresolvedPathExpr::OneOrMore(inner) => PathExpression::Repeat(
+            Box::new(resolve_path_expression(inner, encoder)?),
+            PathModifier::OneOrMore,
+        ),
+        UnresolvedPathExpr::ZeroOrMore(inner) => PathExpression::Repeat(
+            Box::new(resolve_path_expression(inner, encoder)?),
+            PathModifier::ZeroOrMore,
+        ),
+        UnresolvedPathExpr::ZeroOrOne(inner) => PathExpression::Repeat(
+            Box::new(resolve_path_expression(inner, encoder)?),
+            PathModifier::ZeroOrOne,
+        ),
+    })
 }
 
 /// Expect a path expression to be a simple IRI. Returns the Arc'd IRI string.

@@ -15,6 +15,7 @@ use crate::span::SourceSpan;
 
 use fluree_db_core::{DatatypeConstraint, FlakeValue};
 use fluree_db_query::ir::path::PathStep;
+use fluree_db_query::ir::path_automaton::PathExpression;
 use fluree_db_query::ir::triple::{Ref, Term, TriplePattern};
 use fluree_db_query::ir::{Expression, Function, PathModifier, Pattern, PropertyPathPattern};
 use fluree_db_query::parse::encode::IriEncoder;
@@ -200,7 +201,11 @@ impl<E: IriEncoder> LoweringContext<'_, E> {
                 // sub-path. A single-step or alternation inner takes the simpler
                 // alternation-transitive form below.
                 if matches!(core, SparqlPropertyPath::Sequence { .. }) {
-                    let steps = self.extract_composite_steps(core, span)?;
+                    let steps = match self.extract_composite_steps(core, span) {
+                        Ok(steps) => steps,
+                        Err(_) => return Ok(vec![Pattern::PropertyPath(PropertyPathPattern::new_expression(
+                            pp_subject.clone(), self.resolve_path_expression(core, span)?, modifier, pp_object.clone()))]),
+                    };
                     let pp = PropertyPathPattern::new_composite(
                         pp_subject.clone(),
                         steps,
@@ -210,7 +215,11 @@ impl<E: IriEncoder> LoweringContext<'_, E> {
                     return Ok(vec![Pattern::PropertyPath(pp)]);
                 }
 
-                let iris = self.extract_transitive_predicate_iris(core, span)?;
+                let iris = match self.extract_transitive_predicate_iris(core, span) {
+                    Ok(iris) => iris,
+                    Err(_) => return Ok(vec![Pattern::PropertyPath(PropertyPathPattern::new_expression(
+                        pp_subject.clone(), self.resolve_path_expression(core, span)?, modifier, pp_object.clone()))]),
+                };
                 let mut predicate_sids = Vec::with_capacity(iris.len());
                 for iri in &iris {
                     predicate_sids.push(
@@ -229,7 +238,7 @@ impl<E: IriEncoder> LoweringContext<'_, E> {
             }
 
             // Inverse: ^path
-            SparqlPropertyPath::Inverse { path: inner, .. } => match inner.as_ref() {
+            SparqlPropertyPath::Inverse { path: inner, .. } => match Self::unwrap_group(inner) {
                 // Inverse-transitive: ^p+ or ^p* or ^p? → PropertyPathPattern with swapped s/o
                 SparqlPropertyPath::OneOrMore { path: tp_inner, .. }
                 | SparqlPropertyPath::ZeroOrMore { path: tp_inner, .. }
@@ -243,20 +252,8 @@ impl<E: IriEncoder> LoweringContext<'_, E> {
                             span,
                         ));
                     };
-                    let iri = self.extract_simple_predicate_iri(tp_inner, span)?;
-                    let modifier = match inner.as_ref() {
-                        SparqlPropertyPath::OneOrMore { .. } => PathModifier::OneOrMore,
-                        SparqlPropertyPath::ZeroOrOne { .. } => PathModifier::ZeroOrOne,
-                        _ => PathModifier::ZeroOrMore,
-                    };
-                    let predicate_sid = self
-                        .encoder
-                        .encode_iri(&iri)
-                        .ok_or_else(|| LowerError::unknown_namespace(&iri, span))?;
-                    // Swap subject/object for inverse traversal
-                    let pp =
-                        PropertyPathPattern::new(o.clone(), predicate_sid, modifier, s.clone());
-                    Ok(vec![Pattern::PropertyPath(pp)])
+                    let _ = tp_inner;
+                    self.lower_path_dispatch(&o, inner, &s.clone().into(), span)
                 }
                 // Simple inverse: ^p → Triple with s/o swapped
                 _ => {
@@ -850,6 +847,7 @@ impl<E: IriEncoder> LoweringContext<'_, E> {
         next: &PathObject,
         span: SourceSpan,
     ) -> Result<Pattern> {
+        let step = Self::unwrap_group(step);
         match step {
             SparqlPropertyPath::Iri(iri) => {
                 let expanded = self.expand_iri(iri)?;
@@ -861,7 +859,7 @@ impl<E: IriEncoder> LoweringContext<'_, E> {
                 Ok(Pattern::Triple(next.triple(prev.clone(), p)))
             }
             SparqlPropertyPath::Inverse { path: inner, .. } => {
-                match inner.as_ref() {
+                match Self::unwrap_group(inner) {
                     SparqlPropertyPath::OneOrMore { path: tp_inner, .. }
                     | SparqlPropertyPath::ZeroOrMore { path: tp_inner, .. }
                     | SparqlPropertyPath::ZeroOrOne { path: tp_inner, .. } => {
@@ -873,28 +871,14 @@ impl<E: IriEncoder> LoweringContext<'_, E> {
                                 span,
                             ));
                         };
-                        if prev.is_bound() && next.is_bound() {
-                            return Err(LowerError::invalid_property_path(
-                                "Property path requires at least one variable (cannot have both subject and object as constants)",
-                                span,
-                            ));
-                        }
-                        let iri = self.extract_simple_predicate_iri(tp_inner, span)?;
-                        let modifier = match inner.as_ref() {
-                            SparqlPropertyPath::OneOrMore { .. } => PathModifier::OneOrMore,
-                            SparqlPropertyPath::ZeroOrOne { .. } => PathModifier::ZeroOrOne,
-                            _ => PathModifier::ZeroOrMore,
-                        };
-                        let predicate_sid = self
-                            .encoder
-                            .encode_iri(&iri)
-                            .ok_or_else(|| LowerError::unknown_namespace(&iri, span))?;
-                        Ok(Pattern::PropertyPath(PropertyPathPattern::new(
-                            next,
-                            predicate_sid,
-                            modifier,
-                            prev.clone(),
-                        )))
+                        let _ = tp_inner;
+                        self.lower_path_dispatch(
+                            &next,
+                            Self::unwrap_group(inner),
+                            &prev.clone().into(),
+                            span,
+                        )
+                        .map(|mut patterns| patterns.remove(0))
                     }
                     _ => {
                         // Simple inverse: ^p → Triple with s/o swapped
@@ -914,39 +898,11 @@ impl<E: IriEncoder> LoweringContext<'_, E> {
                     }
                 }
             }
-            SparqlPropertyPath::OneOrMore { path: inner, .. }
-            | SparqlPropertyPath::ZeroOrMore { path: inner, .. }
-            | SparqlPropertyPath::ZeroOrOne { path: inner, .. } => {
-                let Some(next) = next.to_ref() else {
-                    return Err(literal_endpoint_unsupported(
-                        "Transitive property paths (+, *, ?)",
-                        "?s ex:a/ex:p+ \"lit\"",
-                        span,
-                    ));
-                };
-                if prev.is_bound() && next.is_bound() {
-                    return Err(LowerError::invalid_property_path(
-                        "Property path requires at least one variable (cannot have both subject and object as constants)",
-                        span,
-                    ));
-                }
-                let iri = self.extract_simple_predicate_iri(inner, span)?;
-                let modifier = match step {
-                    SparqlPropertyPath::OneOrMore { .. } => PathModifier::OneOrMore,
-                    SparqlPropertyPath::ZeroOrOne { .. } => PathModifier::ZeroOrOne,
-                    _ => PathModifier::ZeroOrMore,
-                };
-                let predicate_sid = self
-                    .encoder
-                    .encode_iri(&iri)
-                    .ok_or_else(|| LowerError::unknown_namespace(&iri, span))?;
-                Ok(Pattern::PropertyPath(PropertyPathPattern::new(
-                    prev.clone(),
-                    predicate_sid,
-                    modifier,
-                    next,
-                )))
-            }
+            SparqlPropertyPath::OneOrMore { .. }
+            | SparqlPropertyPath::ZeroOrMore { .. }
+            | SparqlPropertyPath::ZeroOrOne { .. } => self
+                .lower_path_dispatch(prev, step, next, span)
+                .map(|mut patterns| patterns.remove(0)),
             other => Err(LowerError::invalid_property_path(
                 format!(
                     "Sequence (/) steps must be simple predicates, inverse simple predicates \
@@ -1010,6 +966,9 @@ impl<E: IriEncoder> LoweringContext<'_, E> {
                 Self::flatten_sequence(leaf, &mut steps);
                 self.lower_sequence_chain(s, &steps, o, span)
             }
+            SparqlPropertyPath::OneOrMore { .. }
+            | SparqlPropertyPath::ZeroOrMore { .. }
+            | SparqlPropertyPath::ZeroOrOne { .. } => self.lower_path_dispatch(s, leaf, o, span),
             other => Err(LowerError::invalid_property_path(
                 format!(
                     "Alternative (|) branches support simple predicates, inverse simple \
@@ -1019,6 +978,49 @@ impl<E: IriEncoder> LoweringContext<'_, E> {
                 span,
             )),
         }
+    }
+
+    /// Resolve a general repeated unit without bounding its nesting depth.
+    fn resolve_path_expression(
+        &mut self,
+        path: &SparqlPropertyPath,
+        span: SourceSpan,
+    ) -> Result<PathExpression> {
+        let resolve = |this: &mut Self, p| this.resolve_path_expression(p, span);
+        Ok(match Self::unwrap_group(path) {
+            p @ (SparqlPropertyPath::Iri(_) | SparqlPropertyPath::A { .. }) => {
+                let iri = self.extract_simple_predicate_iri(p, span)?;
+                PathExpression::Predicate(
+                    self.encoder
+                        .encode_iri(&iri)
+                        .ok_or_else(|| LowerError::unknown_namespace(&iri, span))?,
+                )
+            }
+            SparqlPropertyPath::Inverse { path, .. } => {
+                PathExpression::Inverse(Box::new(resolve(self, path)?))
+            }
+            SparqlPropertyPath::Sequence { left, right, .. } => {
+                PathExpression::Sequence(vec![resolve(self, left)?, resolve(self, right)?])
+            }
+            SparqlPropertyPath::Alternative { left, right, .. } => {
+                PathExpression::Alternative(vec![resolve(self, left)?, resolve(self, right)?])
+            }
+            SparqlPropertyPath::OneOrMore { path, .. } => {
+                PathExpression::Repeat(Box::new(resolve(self, path)?), PathModifier::OneOrMore)
+            }
+            SparqlPropertyPath::ZeroOrMore { path, .. } => {
+                PathExpression::Repeat(Box::new(resolve(self, path)?), PathModifier::ZeroOrMore)
+            }
+            SparqlPropertyPath::ZeroOrOne { path, .. } => {
+                PathExpression::Repeat(Box::new(resolve(self, path)?), PathModifier::ZeroOrOne)
+            }
+            _ => {
+                return Err(LowerError::invalid_property_path(
+                    "Negated property sets within a repeated compound path are not supported",
+                    span,
+                ))
+            }
+        })
     }
 
     /// Extract a simple predicate IRI from a property path.

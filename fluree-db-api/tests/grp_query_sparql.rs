@@ -98,3 +98,6 @@ mod it_query_sparql_vector_constant;
 mod it_sparql_list_members;
 #[path = "it_sparql_lists.rs"]
 mod it_sparql_lists;
+
+#[path = "it_nested_compound_paths.rs"]
+mod it_nested_compound_paths;

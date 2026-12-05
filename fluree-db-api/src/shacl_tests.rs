@@ -7,6 +7,12 @@ mod bug18_regressions;
 #[path = "shacl_tests/bug19_regressions.rs"]
 mod bug19_regressions;
 
+#[path = "shacl_tests/rdf_list_paths.rs"]
+mod rdf_list_paths;
+
+#[path = "shacl_tests/literal_sparql.rs"]
+mod literal_sparql;
+
 fn default_context() -> JsonValue {
     json!({
         "xsd": "http://www.w3.org/2001/XMLSchema#",

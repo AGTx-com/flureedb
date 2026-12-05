@@ -905,10 +905,11 @@ subject has a `ex:friend` whose `ex:name` is the result.
 Composite steps may be simple predicates, alternations of simple predicates, or
 either of those inverted (`(^ex:a/ex:b)+`, where a step runs backward).
 
-**Not Yet Supported:**
-
-A **nested transitive** step inside a composite repeated unit is rejected — e.g.
-`(ex:a+/ex:b)+`, where a step of the repeated sub-path is itself quantified.
+Nested repetitions inside a repeated unit are supported, for example
+`(ex:a+/ex:b)+` and `(ex:children/rdf:rest*/rdf:first)*`. They use cycle-safe
+finite-state traversal, without bounding the expression to a fixed number of
+joins. Ordinary JSON-LD queries still read compact lists as members; first/rest
+paths apply to explicitly stored RDF cells.
 
 **Subject and Object Variables:**
 
@@ -1005,7 +1006,7 @@ Array form:
 { "@path": ["+", ["|", "ex:knows", "ex:likes"]] }
 ```
 
-This differs from running `ex:knows+` and `ex:likes+` separately: a single closure mixes both predicates within one path (e.g. `alice -knows-> bob -likes-> carol`). The branches under the transitive modifier must be **simple forward predicate IRIs** — inverse (`^ex:p`), sequence, or nested-transitive branches are not supported in this position. Like other arbitrary-length paths, the closure is duplicate-free and cycle-safe.
+This differs from running `ex:knows+` and `ex:likes+` separately: a single closure mixes both predicates within one path (e.g. `alice -knows-> bob -likes-> carol`). Branches under a transitive modifier may also contain inverse predicates, sequences and nested repetitions. Like other arbitrary-length paths, the closure is duplicate-free and cycle-safe.
 
 Inverse can also be applied to complex paths (sequences and alternatives):
 
@@ -1086,7 +1087,7 @@ Array form:
 
 Multiple alternative steps are supported: `"(ex:a|ex:b)/(ex:c|ex:d)"` expands to 4 chains. A safety limit of 64 expanded chains is enforced to prevent combinatorial explosion.
 
-Each step must be a simple predicate (`ex:p`), inverse simple predicate (`^ex:p`), or an alternative of simple predicates (`(ex:a|ex:b)`). Transitive (`+`/`*`) and nested sequence modifiers are not allowed inside sequence steps.
+Each step must be a simple predicate (`ex:p`), inverse simple predicate (`^ex:p`), or an alternative of simple predicates (`(ex:a|ex:b)`). Quantified compound units may also occur as sequence steps.
 
 **Rules:**
 

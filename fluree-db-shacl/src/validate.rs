@@ -110,6 +110,8 @@ struct ClassMembershipCtx<'a> {
     /// results surface only through that shape's. `None` outside nesting. Set
     /// by [`ClassMembershipCtx::reported_under`].
     failure_severity: Option<Severity>,
+    /// Outermost focus, retained through nested shapes for transaction report privacy.
+    failure_focus: Option<&'a Sid>,
 }
 
 impl ClassMembershipCtx<'_> {
@@ -298,8 +300,46 @@ impl ShaclEngine {
 
     /// What checking a node of `db`'s graph reads: that graph plus its
     /// additional data graphs.
-    fn data_view<'a>(&'a self, db: GraphDbRef<'a>) -> DataView<'a> {
-        DataView::new(db, self.additional_data.get(&db.g_id))
+    fn data_view<'a>(
+        &'a self,
+        db: GraphDbRef<'a>,
+        lists: Option<&'a Arc<fluree_db_query::list_view::ListView>>,
+    ) -> DataView<'a> {
+        DataView::new(db, self.additional_data.get(&db.g_id), lists)
+            .with_cancellation(self.cancellation.as_ref())
+    }
+
+    /// Whether changes to another graph can affect this graph's validation.
+    pub fn reads_changed_graph(&self, graph: GraphId, changed: &HashSet<GraphId>) -> bool {
+        self.additional_data
+            .get(&graph)
+            .is_some_and(|sources| sources.reads_changed(changed))
+    }
+
+    /// Staged physical subjects are insufficient for arbitrary SPARQL reads,
+    /// multi-step Core paths, or targets that select virtual list cells.
+    pub fn requires_graph_validation(&self, db: GraphDbRef<'_>) -> Result<bool> {
+        if self.cache.all_shapes().iter().any(|shape| {
+            !shape.deactivated
+                && (!shape.sparql_constraints.is_empty()
+                    || shape
+                        .property_shapes
+                        .iter()
+                        .any(|p| !p.sparql_constraints.is_empty() || !p.path.is_simple()))
+        }) {
+            return Ok(true);
+        }
+        let lists = fluree_db_query::list_view::view_for(db.snapshot, db.overlay, None)?;
+        Ok(lists.is_some_and(|view| {
+            self.cache.by_target_objects_of.keys().any(|p| {
+                view.may_hold_lists(p)
+                    || fluree_db_core::namespaces::is_rdf_first(p)
+                    || fluree_db_core::namespaces::is_rdf_rest(p)
+            }) || self.cache.by_target_subjects_of.keys().any(|p| {
+                fluree_db_core::namespaces::is_rdf_first(p)
+                    || fluree_db_core::namespaces::is_rdf_rest(p)
+            })
+        }))
     }
 
     /// Attach the request's cooperative cancellation handle, bounding
@@ -380,6 +420,9 @@ impl ShaclEngine {
         iri_encoder: Option<&(dyn fluree_db_query::parse::IriEncoder + Sync)>,
     ) -> Result<ValidationReport> {
         let mut results = Vec::new();
+        let list_view = fluree_db_query::list_view::view_for(db.snapshot, db.overlay, None)?;
+        let target_data = DataView::new(db, None, list_view.as_ref())
+            .with_cancellation(self.cancellation.as_ref());
 
         // Find shapes that apply to this node
         let mut applicable_shapes: Vec<&CompiledShape> = Vec::new();
@@ -398,7 +441,7 @@ impl ShaclEngine {
         // bounded by the shape-set size, not the data size.
         for predicate in self.cache.by_target_subjects_of.keys() {
             for probe in crate::path::with_subproperties(predicate, self.hierarchy.as_ref()) {
-                let flakes = db
+                let flakes = target_data
                     .range(
                         IndexType::Spot,
                         RangeTest::Eq,
@@ -416,7 +459,7 @@ impl ShaclEngine {
         // object of `p` (OPST existence check). Same bounded-cost argument.
         for predicate in self.cache.by_target_objects_of.keys() {
             for probe in crate::path::with_subproperties(predicate, self.hierarchy.as_ref()) {
-                let flakes = db
+                let flakes = target_data
                     .range(
                         IndexType::Opst,
                         RangeTest::Eq,
@@ -449,9 +492,10 @@ impl ShaclEngine {
             cancellation: self.cancellation.as_ref(),
             failures: self.constraint_failures.as_deref(),
             failure_severity: None,
+            failure_focus: Some(focus_node),
         };
         let active = ActiveShapeChecks::default();
-        let data = self.data_view(db);
+        let data = self.data_view(db, list_view.as_ref());
         for shape in applicable_shapes {
             if shape.deactivated {
                 continue;
@@ -516,6 +560,10 @@ impl ShaclEngine {
         iri_encoder: Option<&(dyn fluree_db_query::parse::IriEncoder + Sync)>,
     ) -> Result<ValidationReport> {
         let mut all_results = Vec::new();
+        let list_view = fluree_db_query::list_view::view_for(db.snapshot, db.overlay, None)?;
+        let data = self.data_view(db, list_view.as_ref());
+        let target_data = DataView::new(db, None, list_view.as_ref())
+            .with_cancellation(self.cancellation.as_ref());
 
         // Collect all shapes for logical constraint resolution
         let all_shapes: Vec<&CompiledShape> = self.cache.all_shapes().iter().collect();
@@ -529,6 +577,7 @@ impl ShaclEngine {
             cancellation: self.cancellation.as_ref(),
             failures: self.constraint_failures.as_deref(),
             failure_severity: None,
+            failure_focus: None,
         };
         // Class-target focus nodes are constant across the shape loop (same
         // `db`, same hierarchy), so memoize them per class: several shapes
@@ -541,17 +590,25 @@ impl ShaclEngine {
             }
 
             // Get focus nodes for this shape (with hierarchy expansion)
-            let focus_nodes =
-                get_focus_nodes(db, shape, self.hierarchy.as_ref(), &mut class_focus_memo).await?;
+            let focus_nodes = get_focus_nodes(
+                target_data,
+                shape,
+                self.hierarchy.as_ref(),
+                &mut class_focus_memo,
+            )
+            .await?;
 
             for focus_node in focus_nodes {
                 let active = ActiveShapeChecks::default();
                 let results = validate_shape(
-                    self.data_view(db),
+                    data,
                     &focus_node,
                     shape,
                     &all_shapes,
-                    Some(class_ctx),
+                    Some(ClassMembershipCtx {
+                        failure_focus: Some(&focus_node),
+                        ..class_ctx
+                    }),
                     &active,
                 )
                 .await?;
@@ -576,7 +633,7 @@ impl ShaclEngine {
                         for pred in
                             crate::path::with_subproperties(predicate, self.hierarchy.as_ref())
                         {
-                            let flakes = db
+                            let flakes = target_data
                                 .range(IndexType::Psot, RangeTest::Eq, RangeMatch::predicate(pred))
                                 .await?;
                             for flake in &flakes {
@@ -599,15 +656,9 @@ impl ShaclEngine {
             }
             for lit in &literal_targets {
                 let active = ActiveShapeChecks::default();
-                let results = validate_literal_focus(
-                    self.data_view(db),
-                    lit,
-                    shape,
-                    &all_shapes,
-                    Some(class_ctx),
-                    &active,
-                )
-                .await?;
+                let results =
+                    validate_literal_focus(data, lit, shape, &all_shapes, Some(class_ctx), &active)
+                        .await?;
                 all_results.extend(results);
             }
         }
@@ -739,7 +790,7 @@ impl ShaclEngine {
 /// to include instances of all subclasses. For example, a shape targeting
 /// `Animal` will also match instances of `Dog` (if `Dog rdfs:subClassOf Animal`).
 async fn get_focus_nodes(
-    db: GraphDbRef<'_>,
+    db: DataView<'_>,
     shape: &CompiledShape,
     hierarchy: Option<&SchemaHierarchy>,
     class_focus_memo: &mut HashMap<Sid, Vec<Sid>>,
@@ -906,7 +957,7 @@ fn validate_shape<'a>(
         for constraint in &shape.sparql_constraints {
             let sparql_results = crate::sparql::validate_sparql_constraint(
                 db,
-                focus_node,
+                &FocusNode::Node(focus_node.clone()),
                 constraint,
                 None,
                 shape.severity,
@@ -916,6 +967,7 @@ fn validate_shape<'a>(
                     cancellation: class_ctx.and_then(|c| c.cancellation),
                     failures: class_ctx.and_then(|c| c.failures),
                     failure_severity: class_ctx.and_then(|c| c.failure_severity),
+                    failure_focus: class_ctx.and_then(|c| c.failure_focus),
                 },
             )
             .await?;
@@ -949,6 +1001,7 @@ fn record_literal_failure(
             .and_then(|c| c.failure_severity)
             .unwrap_or(severity),
         graph_id: db.graph.g_id,
+        focus_node: class_ctx.and_then(|c| c.failure_focus).cloned(),
     };
     if let Some(failures) = class_ctx.and_then(|c| c.failures) {
         failures.record(failure);
@@ -988,6 +1041,27 @@ async fn validate_literal_focus<'a>(
     let datatypes = [lit.datatype.clone()];
     let langs = [lit.lang.clone()];
 
+    for constraint in &shape.sparql_constraints {
+        results.extend(
+            crate::sparql::validate_sparql_constraint(
+                db,
+                &focus,
+                constraint,
+                None,
+                shape.severity,
+                &shape.id,
+                crate::sparql::SparqlConstraintCtx {
+                    iri_encoder: class_ctx.and_then(|c| c.iri_encoder),
+                    cancellation: class_ctx.and_then(|c| c.cancellation),
+                    failures: class_ctx.and_then(|c| c.failures),
+                    failure_severity: class_ctx.and_then(|c| c.failure_severity),
+                    failure_focus: class_ctx.and_then(|c| c.failure_focus),
+                },
+            )
+            .await?,
+        );
+    }
+
     let mut push = |component: &'static str, message: String| {
         results.push(ValidationResult {
             focus_node: focus.clone(),
@@ -1003,19 +1077,6 @@ async fn validate_literal_focus<'a>(
             graph_id: None,
         });
     };
-
-    // The SPARQL pre-binding path currently accepts graph nodes only. Never
-    // silently skip these constraints when resolving a literal node shape.
-    for constraint in shape.sparql_constraints.iter().filter(|c| !c.deactivated) {
-        record_literal_failure(
-            db,
-            &constraint.source,
-            crate::sparql::ConstraintFailureKind::Sparql,
-            "sh:sparql does not support a literal focus",
-            shape.severity,
-            class_ctx,
-        )?;
-    }
 
     // Direct value constraints: the value node is the literal itself.
     for constraint in &shape.node_constraints {
@@ -1134,19 +1195,25 @@ async fn validate_literal_focus<'a>(
             )?;
             continue;
         }
-        for constraint in prop_shape
-            .sparql_constraints
-            .iter()
-            .filter(|c| !c.deactivated)
-        {
-            record_literal_failure(
-                db,
-                &constraint.source,
-                crate::sparql::ConstraintFailureKind::Sparql,
-                "sh:sparql does not support a literal focus",
-                prop_shape.severity,
-                class_ctx,
-            )?;
+        for constraint in &prop_shape.sparql_constraints {
+            results.extend(
+                crate::sparql::validate_sparql_constraint(
+                    db,
+                    &focus,
+                    constraint,
+                    prop_shape.path.as_predicate(),
+                    prop_shape.severity,
+                    &prop_shape.id,
+                    crate::sparql::SparqlConstraintCtx {
+                        iri_encoder: class_ctx.and_then(|c| c.iri_encoder),
+                        cancellation: class_ctx.and_then(|c| c.cancellation),
+                        failures: class_ctx.and_then(|c| c.failures),
+                        failure_severity: class_ctx.and_then(|c| c.failure_severity),
+                        failure_focus: class_ctx.and_then(|c| c.failure_focus),
+                    },
+                )
+                .await?,
+            );
         }
         for constraint in &prop_shape.constraints {
             let violations = match constraint {
@@ -1978,7 +2045,7 @@ async fn validate_property_shape<'a>(
         results.extend(
             crate::sparql::validate_sparql_constraint(
                 db,
-                focus_node,
+                &FocusNode::Node(focus_node.clone()),
                 constraint,
                 prop_shape.path.as_predicate(),
                 prop_shape.severity,
@@ -1988,6 +2055,7 @@ async fn validate_property_shape<'a>(
                     cancellation: class_ctx.and_then(|c| c.cancellation),
                     failures: class_ctx.and_then(|c| c.failures),
                     failure_severity: class_ctx.and_then(|c| c.failure_severity),
+                    failure_focus: class_ctx.and_then(|c| c.failure_focus),
                 },
             )
             .await?,

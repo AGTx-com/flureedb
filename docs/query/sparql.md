@@ -268,12 +268,12 @@ Multiple alternative steps are supported: `(ex:a|ex:b)/(ex:c|ex:d)` expands to 4
 **Rules:**
 
 - A transitive path with both endpoints constant — e.g. `:a :p+ :b` — is evaluated as a reachability test: it yields one solution if a path exists between them, none otherwise.
-- Sequence (`/`) steps may be simple predicates (`ex:p`), inverse simple predicates (`^ex:p`), alternatives of simple predicates (`(ex:a|ex:b)`), or a modifier applied to a simple predicate (`ex:p+`, `ex:p*`, `ex:p?`, and their inverses such as `^ex:p+`). A modifier applied to a parenthesized composite (e.g. `(ex:a/ex:b)+`) is the composite-transitive form described above, not a sequence step.
+- Sequence (`/`) steps may be simple predicates (`ex:p`), inverse simple predicates (`^ex:p`), alternatives of simple predicates (`(ex:a|ex:b)`), or a modifier applied to a simple predicate (`ex:p+`, `ex:p*`, `ex:p?`, and their inverses such as `^ex:p+`). A modifier applied to a parenthesized composite (e.g. `(ex:a/ex:b)+`) can also occur as a sequence step.
 - Variable names starting with `?__` are reserved for internal use and will not appear in `SELECT *` (wildcard) output.
 
-#### Not Yet Supported
+#### Nested repeated units
 
-A **nested transitive** step inside a composite repeated unit is not yet supported — for example `(ex:a+/ex:b)+`, where a step of the repeated sub-path is itself transitive. Composite steps may be simple predicates, alternations of simple predicates, or either of those inverted (`(^ex:a/ex:b)+`), but not themselves quantified. Workaround: lift the inner closure out, or expand a known-depth path into a `UNION` of fixed-length joins.
+Repeated units may contain nested sequences, alternatives, inverses and modifiers: for example `(ex:a+/ex:b)+` and `(ex:children/rdf:rest*/rdf:first)*`. Evaluation tracks graph nodes and path states, so cycles terminate without a fixed nesting-depth rewrite. Existing query fuel, cancellation, memory and visited-state limits still apply. Literal endpoints of transitive paths and negated sets inside repeated compound units retain their documented restrictions.
 
 ### Lists
 

@@ -1,6 +1,6 @@
 # Engine bug records
 
-One record for each engine bug confirmed on the stock Fluree DB v4.2.9 release (`3b8d19e649a6`, the release binary of upstream commit `4b8fa30e`). Each fix lands on `main` in focused commits; follow-up fixes and regression coverage are linked in the records. A fixed bug keeps its record, so the stock measurements and reproductions stay with it.
+Records identify their tested base; the original engine bugs were confirmed on the stock Fluree DB v4.2.9 release (`3b8d19e649a6`, the release binary of upstream commit `4b8fa30e`). Each fix lands on `main` in focused commits; follow-up fixes and regression coverage are linked in the records. A fixed bug keeps its record, so the stock measurements and reproductions stay with it.
 
 Keep this folder private: a bug marked "report privately" lets a policy allow what it should refuse, or lets someone read or write what they should not. Nothing here has been reported to Fluree.
 
@@ -29,6 +29,10 @@ The records name three kinds of build: the stock v4.2.9 release; the fork's full
 | 17 | Unsigned data is refused as an unverifiable credential when its type contains "Credential" | An unsigned insert of one node typed `schema:EducationalOccupationalCredential`, `ex:Credentialing` or anything else containing the word, or with a `jws` key, is refused with HTTP 401; the same node inside `@graph` commits. | Not fixed | Wrong refusals | [17-credential-word-refuses-data.md](17-credential-word-refuses-data.md) |
 | 18 | A nested shape's value constraints suppress its property checks | Qualified counts miscount a shape combining `sh:nodeKind` with `sh:property`: a minimum can accept invalid data and a maximum can reject valid data. Named and inline mixed forms reproduce it. | Fixed (`ca48745`) | Wrong acceptance and refusal | [18-named-shape-qualified-counts.md](18-named-shape-qualified-counts.md) |
 | 19 | A named logical wrapper rejects conforming literal values | A property using `sh:node` to a named `sh:or` wrapper rejects valid decimals and strings; direct datatype shapes and direct property alternatives are passing controls. | Fixed (`1dd8388`, `ac0e3ad`) | Wrong refusals | [19-named-logical-shapes-on-literals.md](19-named-logical-shapes-on-literals.md) |
+| 22 | SHACL reads compact lists as member values rather than RDF cells | Core can miscount list heads and SPARQL can miss invalid members. Confirmed on `main` at `f4de6c2`. | Fixed (this change) | Wrong acceptance and refusal | [22-shacl-rdf-list-view.md](22-shacl-rdf-list-view.md) |
+| 23 | Nested repetition inside a compound property path | Legal node paths such as `(ex:children/rdf:rest*/rdf:first)*` fail lowering. Confirmed on `main` at `f4de6c2`. | Fixed (this change) | Query compatibility | [23-nested-compound-property-paths.md](23-nested-compound-property-paths.md) |
+| 24 | Staged validation misses virtual and dependent targets | A list-cell or dependency-only change can escape an existing target constraint. Confirmed on `main` at `f4de6c2`. | Fixed (this change) | Wrong acceptance | [24-shacl-dependent-targets.md](24-shacl-dependent-targets.md) |
+| 25 | SHACL-SPARQL refuses a literal focus | Named literal lookup shapes fail before query execution. Confirmed on `main` at `f4de6c2`. | Fixed (this change) | Unsupported validation feature | [25-literal-shacl-sparql-focus.md](25-literal-shacl-sparql-focus.md) |
 
 ## Documented deviations that store wrong data
 

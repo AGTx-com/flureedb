@@ -28,6 +28,10 @@ impl DataSources {
         }
     }
 
+    pub(crate) fn reads_changed(&self, changed: &HashSet<GraphId>) -> bool {
+        self.others.iter().any(|g| changed.contains(g))
+    }
+
     pub(crate) fn is_empty(&self) -> bool {
         self.others.is_empty() && !self.lists_itself
     }
@@ -48,15 +52,31 @@ pub(crate) struct DataView<'a> {
     pub(crate) additional: &'a [GraphId],
     /// Whether `graph` is itself listed as a source.
     lists_itself: bool,
+    pub(crate) list_view: Option<&'a std::sync::Arc<fluree_db_query::list_view::ListView>>,
+    cancellation: Option<&'a fluree_db_core::QueryCancellation>,
 }
 
 impl<'a> DataView<'a> {
-    pub(crate) fn new(graph: GraphDbRef<'a>, sources: Option<&'a DataSources>) -> Self {
+    pub(crate) fn new(
+        graph: GraphDbRef<'a>,
+        sources: Option<&'a DataSources>,
+        list_view: Option<&'a std::sync::Arc<fluree_db_query::list_view::ListView>>,
+    ) -> Self {
         Self {
             graph,
+            list_view,
+            cancellation: None,
             additional: sources.map_or(&[][..], |s| s.others.as_slice()),
             lists_itself: sources.is_some_and(|s| s.lists_itself),
         }
+    }
+
+    pub(crate) fn with_cancellation(
+        mut self,
+        cancellation: Option<&'a fluree_db_core::QueryCancellation>,
+    ) -> Self {
+        self.cancellation = cancellation;
+        self
     }
 
     /// The graphs read, the validated graph first.
@@ -73,6 +93,27 @@ impl<'a> DataView<'a> {
             .chain(self.additional.iter().copied())
     }
 
+    async fn graph_range(
+        &self,
+        graph: GraphDbRef<'_>,
+        index: IndexType,
+        test: RangeTest,
+        wanted: RangeMatch,
+    ) -> Result<Vec<Flake>> {
+        if let Some(cancellation) = self.cancellation {
+            fluree_db_query::context::checkpoint_handle(cancellation)?;
+        }
+        match self.list_view {
+            Some(view) => {
+                Ok(
+                    Box::pin(view.graph_range(graph, index, test, wanted, self.cancellation))
+                        .await?,
+                )
+            }
+            None => Ok(graph.range(index, test, wanted).await?),
+        }
+    }
+
     /// `range` over the union, in `index` order. A fact is the same fact in
     /// every graph (`Flake` equality ignores the graph and `t`).
     pub(crate) async fn range(
@@ -82,16 +123,21 @@ impl<'a> DataView<'a> {
         match_val: RangeMatch,
     ) -> Result<Vec<Flake>> {
         if self.additional.is_empty() {
-            return Ok(self.graph.range(index, test, match_val).await?);
+            return self.graph_range(self.graph, index, test, match_val).await;
         }
-        let mut flakes = self.graph.range(index, test, match_val.clone()).await?;
+        let mut flakes = self
+            .graph_range(self.graph, index, test, match_val.clone())
+            .await?;
         let mut extra = Vec::new();
         for &g_id in self.additional {
             // Copy and re-point rather than `GraphDbRef::new`, which would
             // drop the tracker and the runtime dictionaries.
             let mut source = self.graph;
             source.g_id = g_id;
-            extra.extend(source.range(index, test, match_val.clone()).await?);
+            extra.extend(
+                self.graph_range(source, index, test, match_val.clone())
+                    .await?,
+            );
         }
         if extra.is_empty() {
             return Ok(flakes);

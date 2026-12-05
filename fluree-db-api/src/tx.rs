@@ -800,7 +800,8 @@ fn written_user_graphs(view: &StagedLedger) -> std::collections::BTreeSet<GraphI
 }
 
 /// The graphs stored shapes validate, with each graph's mode: the user graphs
-/// the transaction writes whose effective SHACL config enables SHACL
+/// the transaction writes, and graphs that read them through exact additional
+/// data-source selectors, whose effective SHACL config enables SHACL
 /// (three-tier precedence: the request's mode, the graph's override, the
 /// ledger-wide baseline, under override control). `None` when no written
 /// graph has SHACL enabled, so validation, and every shapes, schema or
@@ -819,7 +820,21 @@ fn stored_shacl_policy(
     fluree_db_transact::TransactError,
 > {
     let mut map = HashMap::new();
-    for g_id in written_user_graphs(view) {
+    let written = written_user_graphs(view);
+    let mut candidates = written.clone();
+    // A graph that reads a written graph is affected even when none of its own
+    // physical subjects changed. Exact configured graph selectors remain the
+    // only authority for this dependency.
+    candidates.insert(fluree_db_core::DEFAULT_GRAPH_ID);
+    candidates.extend(
+        view.base()
+            .snapshot
+            .graph_registry
+            .iter_visible_entries(view.base().t())
+            .map(|(g_id, _)| g_id)
+            .filter(|g_id| !crate::export::is_system_graph(*g_id)),
+    );
+    for g_id in candidates {
         let graph_iri = if g_id == fluree_db_core::DEFAULT_GRAPH_ID {
             None
         } else {
@@ -830,6 +845,23 @@ fn stored_shacl_policy(
             Some(iri)
         };
         let resolved = config_resolver::resolve_effective_config(config, graph_iri);
+        if !written.contains(&g_id) {
+            let dependent = resolved.shacl.as_ref().is_some_and(|shacl| {
+                shacl.additional_data_sources.iter().any(|source| {
+                    let selector = source.graph_selector.as_deref();
+                    written.iter().any(|&written_id| {
+                        if written_id == fluree_db_core::DEFAULT_GRAPH_ID {
+                            selector.is_none() || selector == Some(config_iris::DEFAULT_GRAPH)
+                        } else {
+                            selector == named_graph_iri(view, ctx.graph_delta, written_id)
+                        }
+                    })
+                })
+            });
+            if !dependent {
+                continue;
+            }
+        }
         if let Some(shacl) = config_resolver::merge_shacl_opts(
             &resolved,
             ctx.requested_validation_mode,
@@ -1758,6 +1790,23 @@ pub(crate) async fn apply_shacl_policy_to_staged_view(
         );
     }
     if !reject_violations.is_empty() {
+        // A write may invalidate a configured dependent graph the writer cannot
+        // read. Validation is authoritative, but its report grants no read
+        // authority over untouched targets or their values.
+        if reject_violations.iter().any(|r| {
+            !r.graph_id
+                .zip(r.focus_node.as_sid())
+                .is_some_and(|(g, focus)| {
+                    fluree_db_transact::stage::is_staged_shacl_focus(view, g, focus)
+                })
+        }) {
+            return Err(fluree_db_transact::TransactError::ShaclViolation(
+                fluree_db_transact::ShaclViolations::new(
+                    "SHACL validation failed outside the transaction focus".to_owned(),
+                    Vec::new(),
+                ),
+            ));
+        }
         // The structured results name every identifier in full, as
         // `validate` reports them; the message compacts them for reading.
         let full = crate::format::IriCompactor::from_namespaces(violation_namespaces(view, &ctx));

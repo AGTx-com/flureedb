@@ -134,6 +134,79 @@ impl ListView {
         })))
     }
 
+    /// Read one graph as RDF for consumers such as SHACL Core. Reuse the
+    /// query view's cell identities so Core and SPARQL can share focus nodes.
+    /// This is an internal, unfiltered graph read; authorization remains the
+    /// responsibility of the caller, just as for `GraphDbRef::range`.
+    pub async fn graph_range(
+        &self,
+        db: fluree_db_core::GraphDbRef<'_>,
+        index: IndexType,
+        test: RangeTest,
+        wanted: RangeMatch,
+        cancellation: Option<&fluree_db_core::QueryCancellation>,
+    ) -> Result<Vec<Flake>> {
+        if test != RangeTest::Eq {
+            return Err(QueryError::InvalidQuery(
+                "RDF list graph reads require equality bounds".into(),
+            ));
+        }
+        let mut out = db.range(index, test, wanted.clone()).await?;
+        if wanted
+            .p
+            .as_ref()
+            .is_some_and(|p| !self.matches_predicate(p))
+        {
+            return Ok(out);
+        }
+        out.retain(|f| !is_member(f));
+        let vars = crate::var_registry::VarRegistry::new();
+        let mut ctx = ExecutionContext::from_graph_db_ref(db, &vars);
+        if let Some(tracker) = db.tracker {
+            ctx = ctx.with_tracker(tracker.clone());
+        }
+        if let Some(cancellation) = cancellation {
+            ctx = ctx.with_cancellation(cancellation.clone());
+        }
+        ctx.checkpoint()?;
+        let graphs = ctx.path_graphs()?;
+        let s = wanted.s.clone().map_or(Want::Any, Want::Node);
+        let p = wanted.p.clone().map_or(Want::Any, Want::Node);
+        let matched = Matched::read(&ctx, self, &graphs, &s, &p, ObjectWant::Any).await?;
+        let mut triples = ListTriples::new(Arc::new(matched));
+        while let Some(triple) = triples.next() {
+            ctx.checkpoint()?;
+            let (o, dt, meta) = match triple.o {
+                Binding::Sid { sid, .. } => (
+                    FlakeValue::Ref(sid),
+                    fluree_db_core::id_datatype_sid(),
+                    None,
+                ),
+                Binding::Lit { val, dtc, .. } => (
+                    val,
+                    dtc.datatype().clone(),
+                    fluree_db_core::FlakeMeta::from_parts(dtc.lang_tag(), None),
+                ),
+                _ => {
+                    return Err(QueryError::InvalidQuery(
+                        "Unexpected RDF list binding".into(),
+                    ))
+                }
+            };
+            let f = Flake::new(triple.s, triple.p, o, dt, db.t, true, meta);
+            if fluree_db_core::range::flake_matches_range_eq(&f, &wanted)
+                && wanted.lang.as_ref().is_none_or(|lang| {
+                    f.m.as_ref().and_then(|m| m.lang.as_deref()) == Some(lang.as_ref())
+                })
+            {
+                out.push(f);
+            }
+        }
+        out.sort_by(|a, b| index.compare(a, b));
+        out.dedup();
+        Ok(out)
+    }
+
     /// A view whose list members are on `predicates`, for planning tests.
     #[cfg(test)]
     pub(crate) fn of_predicates(predicates: impl IntoIterator<Item = Sid>) -> Arc<Self> {
@@ -201,7 +274,8 @@ impl ListView {
         self.predicates.as_ref()
     }
 
-    pub(crate) fn may_hold_lists(&self, p: &Sid) -> bool {
+    /// Whether compact lists may occur on this predicate.
+    pub fn may_hold_lists(&self, p: &Sid) -> bool {
         self.predicates.as_ref().is_none_or(|ps| ps.contains(p))
     }
 
@@ -425,10 +499,7 @@ fn rewrite_pattern(
         Pattern::PropertyPath(mut pp) => {
             // A zero-length match pairs every node of the graph with itself,
             // the cells and `rdf:nil` included, whatever the path's predicates.
-            let zero_length = matches!(
-                pp.modifier,
-                crate::ir::PathModifier::ZeroOrMore | crate::ir::PathModifier::ZeroOrOne
-            );
+            let zero_length = pp.effective_min_hops() == 0;
             if zero_length || walks_lists(&pp, view) {
                 pp.list_view = Some(Arc::clone(view));
             }

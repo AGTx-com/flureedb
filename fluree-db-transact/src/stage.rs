@@ -4396,6 +4396,18 @@ pub async fn validate_view_with_shacl(
                 fluree_db_core::ledger_config::ValidationMode::Reject
             )
     }) {
+        if !failure
+            .focus_node
+            .as_ref()
+            .is_some_and(|focus| is_staged_shacl_focus(view, failure.graph_id, focus))
+        {
+            return Err(crate::TransactError::ShaclViolation(
+                crate::ShaclViolations::new(
+                    "SHACL validation failed outside the transaction focus".to_owned(),
+                    Vec::new(),
+                ),
+            ));
+        }
         return Err(failure.clone().into_error().into());
     }
     for (failure, focus_nodes) in failures {
@@ -4427,6 +4439,19 @@ pub async fn validate_view_with_shacl(
         }
     }
     Ok(outcome)
+}
+
+/// Whether a focus belonged to the original transaction-local validation scope.
+/// Dependency validation may reject other targets, but cannot disclose their details.
+#[cfg(feature = "shacl")]
+pub fn is_staged_shacl_focus(view: &StagedLedger, graph: GraphId, focus: &Sid) -> bool {
+    view.staged_flakes_by_graph().any(|(g, flake)| {
+        g == graph
+            && (&flake.s == focus
+                || (flake.op
+                    && matches!(&flake.o,
+            fluree_db_core::FlakeValue::Ref(value) if value == focus)))
+    })
 }
 
 /// Validate staged nodes against SHACL shapes, per graph.
@@ -4498,6 +4523,12 @@ async fn validate_staged_nodes(
         }
     }
 
+    let changed: HashSet<GraphId> = subjects_by_graph.keys().copied().collect();
+    for &g_id in enabled_graphs {
+        if engine.reads_changed_graph(g_id, &changed) {
+            subjects_by_graph.entry(g_id).or_default();
+        }
+    }
     let snapshot = view.db();
     let mut all_results = Vec::new();
 
@@ -4516,6 +4547,17 @@ async fn validate_staged_nodes(
         let mut db = fluree_db_core::GraphDbRef::new(snapshot, *g_id, view, view.staged_t());
         if let Some(t) = tracker {
             db = db.with_tracker(t);
+        }
+
+        if engine.reads_changed_graph(*g_id, &changed) || engine.requires_graph_validation(db)? {
+            let report = engine
+                .validate_all_with_membership_and_encoder(db, cross_ledger, sparql_iri_encoder)
+                .await?;
+            all_results.extend(report.results.into_iter().map(|mut r| {
+                r.graph_id = Some(*g_id);
+                r
+            }));
+            continue;
         }
 
         for subject in subjects {

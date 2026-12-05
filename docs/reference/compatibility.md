@@ -489,6 +489,19 @@ Google identity failures have their own codes where they were `500` (`err:system
 
 A `fluree sql map --remote` from this release sends a bearer token or OAuth2 client credentials as the flat fields, which an earlier server reads; a Google identity or an `_env` secret it sends is not read by an earlier server, which registers the source with no auth. A `fluree iceberg map --remote` from this release sends the structured `catalog` and `io`, which an earlier server does not read: it refuses the request with `400` (no `catalog_uri`). Use a CLI of the server's release against an earlier server.
 
+#### SHACL reads the RDF structure of compact lists
+
+SHACL Core and SHACL-SPARQL share a validation-scoped RDF list view: a list-valued
+property has one head, whose cells expose `rdf:first` and `rdf:rest`. A member is
+not a separate value of the owning predicate. No stored list representation is
+changed, and ordinary query surfaces retain their documented member-value view.
+Virtual list targets are discovered during validation. Shapes with SPARQL or
+multi-step Core paths are checked against all their targets in an affected graph;
+a write to an exact configured `f:additionalDataSource` also rechecks dependent
+graphs. This conservative validation can cost more than checking staged subjects
+alone, but a change to a child or external data graph must not bypass its target's
+constraints.
+
 #### Lists in SPARQL updates and RDF text are stored as lists
 
 A `( … )` in a SPARQL update, and a list spelled out as `rdf:first`/`rdf:rest` triples over the document's own blank nodes in a Turtle, TriG or N-Triples insert or upsert or in a SPARQL update, used to be stored as those triples. They are now stored as a list, as a JSON-LD `@list` is, so `ex:s ex:items ?o` binds the members and `rdf:rest*/rdf:first` finds nothing for them. Lists already stored as triples stay triples, and read as them. A bulk import (`fluree create --from`) still stores a spelled-out list as its triples. See [Lists](../query/sparql.md#lists).
@@ -754,7 +767,7 @@ Export Fluree data to:
 ### Planned Features
 
 **Query:**
-- SPARQL property paths: nested transitive steps inside a composite repeated unit (`(a+/b)+`); `{n,m}` depth ranges
+- SPARQL property paths: `{n,m}` depth ranges
 - SPARQL 1.1 Federation: remote `SERVICE` endpoints (local-ledger `SERVICE` is supported)
 - Remote `LOAD` in SPARQL UPDATE
 - GeoSPARQL: remaining OGC functions (only `geof:distance` is implemented today)
