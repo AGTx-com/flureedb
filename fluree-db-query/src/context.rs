@@ -1421,6 +1421,16 @@ impl<'a> ExecutionContext<'a> {
             (Some(ds), ActiveGraph::Default) => {
                 ActiveGraphs::Many(ds.default_graphs().iter().collect())
             }
+            // An implicit dataset may omit named members. A registered
+            // graph then uses the g_id selected by with_active_graph.
+            // Preserve any actual member's time, overlay and policy scope.
+            (Some(ds), ActiveGraph::Named(iri))
+                if !ds.is_explicit()
+                    && ds.named_graph(iri).is_none()
+                    && self.single_db_user_graph_id(iri).is_some() =>
+            {
+                ActiveGraphs::Single
+            }
             (Some(ds), ActiveGraph::Named(iri)) => {
                 ActiveGraphs::Many(ds.named_graph(iri).into_iter().collect())
             }
@@ -2586,6 +2596,22 @@ mod dataset_scope_tests {
         let union = ExecutionContext::new(&snapshot, &vars).with_dataset(&implicit);
         assert!(union.dataset.is_some() && union.explicit_dataset().is_none());
         assert_eq!(union.single_db_user_graph_id(G1), Some(g1));
+        let named_scope = union.with_active_graph(Arc::from(G1));
+        assert!(matches!(named_scope.active_graphs(), ActiveGraphs::Single));
+        assert_eq!(named_scope.binary_g_id, g1);
+        assert_eq!(named_scope.path_graphs().unwrap()[0].g_id, g1);
+        let with_member = DataSet::new()
+            .implicit()
+            .with_default_graph(graph(0))
+            .with_named_graph(G1, GraphRef::new(&snapshot, g1, &NoOverlay, 7, "test:main"));
+        let member_scope = ExecutionContext::new(&snapshot, &vars)
+            .with_dataset(&with_member)
+            .with_active_graph(Arc::from(G1));
+        assert!(matches!(
+            member_scope.active_graphs(),
+            ActiveGraphs::Many(_)
+        ));
+        assert_eq!(member_scope.path_graphs().unwrap()[0].to_t, 7);
         assert_eq!(
             union.single_db_user_graph_iris(),
             vec![Arc::<str>::from(G1)]

@@ -220,9 +220,6 @@ async fn bug19_named_not_and_xone_check_literal_alternatives() {
 #[tokio::test]
 async fn bug19_unsupported_literal_checks_cannot_be_silently_accepted_or_negated() {
     for inner in [
-        json!({"sh:sparql": {"sh:select": "SELECT $this WHERE { FILTER(true) }"}}),
-        json!({"sh:property": [{"sh:path": {"@id": "ex:p"},
-                               "sh:sparql": {"sh:select": "SELECT $this WHERE { FILTER(true) }"}}]}),
         json!({"sh:property": [{"sh:path": {"sh:zeroOrOnePath": {"@id": "ex:p"}}, "sh:maxCount": 0}]}),
         json!({"sh:property": [{"sh:path": {"sh:inversePath": {"@id": "ex:p"}}, "sh:maxCount": 0}]}),
     ] {
@@ -244,6 +241,22 @@ async fn bug19_unsupported_literal_checks_cannot_be_silently_accepted_or_negated
                 }
             }
         }
+    }
+}
+
+#[tokio::test]
+async fn bug19_malformed_literal_sparql_cannot_be_negated_into_conformance() {
+    for operator in ["sh:node", "sh:not"] {
+        let mut constraint = json!({});
+        constraint[operator] = json!({"@id": "ex:Malformed"});
+        literal_result(
+            vec![json!({"@id": "ex:Malformed", "@type": "sh:NodeShape",
+                "sh:sparql": {"sh:select": "SELECT $this WHERE { FILTER("}})],
+            constraint,
+            json!("hello"),
+        )
+        .await
+        .expect_err("malformed SPARQL must fail closed even under sh:not");
     }
 }
 

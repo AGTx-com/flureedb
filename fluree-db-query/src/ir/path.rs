@@ -77,6 +77,8 @@ pub struct PropertyPathPattern {
     /// the `f:reifies*` reifier bundle, so it walks genuine relationships only.
     /// When set, `predicates` is empty.
     pub wildcard: bool,
+    /// General repeated unit, when a fixed sequence cannot express the path.
+    pub repeated_path: Option<std::sync::Arc<super::path_automaton::PathAutomaton>>,
     /// Path modifier (+, *, or ?)
     pub modifier: PathModifier,
     /// Minimum hop count (Cypher `*min..`). `None` falls back to the modifier
@@ -115,6 +117,7 @@ impl PropertyPathPattern {
             first_inverse: false,
             sequence_steps: Vec::new(),
             wildcard: false,
+            repeated_path: None,
             modifier,
             min_hops: None,
             max_hops: None,
@@ -140,6 +143,7 @@ impl PropertyPathPattern {
             first_inverse: false,
             sequence_steps: Vec::new(),
             wildcard: true,
+            repeated_path: None,
             modifier,
             min_hops,
             max_hops,
@@ -170,10 +174,23 @@ impl PropertyPathPattern {
         }
     }
 
+    /// A repeated unit with nested alternatives, sequences, or modifiers.
+    pub fn new_expression(
+        subject: Ref,
+        expression: super::path_automaton::PathExpression,
+        modifier: PathModifier,
+        object: Ref,
+    ) -> Self {
+        let machine = super::path_automaton::PathAutomaton::compile(expression);
+        let mut pattern = Self::new_alternatives(subject, machine.predicates(), modifier, object);
+        pattern.repeated_path = Some(std::sync::Arc::new(machine));
+        pattern
+    }
+
     /// True if each hop traverses a composite sub-path (`(a/b)+`) rather than a
     /// single (possibly alternated) predicate.
     pub fn is_composite(&self) -> bool {
-        !self.sequence_steps.is_empty()
+        !self.sequence_steps.is_empty() || self.repeated_path.is_some()
     }
 
     /// The single traversed predicate, if this path has exactly one — used by
@@ -181,7 +198,7 @@ impl PropertyPathPattern {
     /// Returns `None` for an alternation, composite, or wildcard path so callers
     /// fall back to the general traversal operator.
     pub fn single_predicate(&self) -> Option<&Sid> {
-        if self.wildcard {
+        if self.wildcard || self.repeated_path.is_some() {
             return None;
         }
         match self.predicates.as_slice() {
@@ -195,6 +212,7 @@ impl PropertyPathPattern {
     pub fn effective_min_hops(&self) -> u32 {
         self.min_hops.unwrap_or(match self.modifier {
             PathModifier::ZeroOrMore | PathModifier::ZeroOrOne => 0,
+            PathModifier::OneOrMore if self.repeated_path.as_ref().is_some_and(|p| p.nullable) => 0,
             PathModifier::OneOrMore => 1,
         })
     }

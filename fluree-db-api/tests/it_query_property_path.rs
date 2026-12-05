@@ -465,10 +465,8 @@ async fn property_path_array_form() {
 }
 
 #[tokio::test]
-async fn property_path_unsupported_operator_error() {
-    // Composite-transitive steps may be simple, alternations, or inverse, but a
-    // NESTED transitive step inside the repeated unit — `(ex:knows+/ex:knows)+` —
-    // is still rejected.
+async fn property_path_nested_transitive_unit() {
+    // Each repeated unit consumes at least two edges; nesting is unbounded.
     let fluree = FlureeBuilder::memory().build_memory();
     let ledger1 = seed_knows_chain(&fluree, "property/path-unsupported:main").await;
 
@@ -480,10 +478,14 @@ async fn property_path_unsupported_operator_error() {
         "where": [{"@id":"ex:a","weird":"?who"}],
         "select": ["?who"]
     });
-    let err = support::query_jsonld(&fluree, &ledger1, &q).await;
-    assert!(
-        err.is_err(),
-        "A nested transitive step inside a composite repeated unit should be rejected"
+    let rows = support::query_jsonld(&fluree, &ledger1, &q)
+        .await
+        .unwrap()
+        .to_jsonld(&ledger1.snapshot)
+        .unwrap();
+    assert_eq!(
+        support::normalize_rows(&rows),
+        support::normalize_rows(&json!([["ex:c"], ["ex:d"], ["ex:e"]]))
     );
 }
 
@@ -915,26 +917,44 @@ async fn property_path_alternation_transitive_array_form() {
 }
 
 #[tokio::test]
-async fn property_path_transitive_inverse_branch_errors() {
-    // (ex:knows|^ex:likes)+ — an inverse branch under a transitive modifier is
-    // not representable as a forward alternation-transitive path, so it errors.
+async fn property_path_transitive_inverse_branch() {
+    // Alternation may traverse a forward or inverse edge at each repetition.
     let fluree = FlureeBuilder::memory().build_memory();
-    let ledger = seed_knows_chain(&fluree, "property/path-alt-trans-err:main").await;
-
+    let ledger = seed_knows_chain(&fluree, "property/path-alt-trans-inverse:main").await;
+    let ledger = fluree
+        .insert(
+            ledger,
+            &json!({
+                "@context": {"ex": "http://example.org/"},
+                "@id": "ex:z", "ex:likes": {"@id": "ex:b"}, "ex:knows": {"@id": "ex:y"}
+            }),
+        )
+        .await
+        .unwrap()
+        .ledger;
     let q = json!({
         "@context": {
             "ex": "http://example.org/",
-            "bad": {"@path": "(ex:knows|^ex:likes)+"}
+            "reaches": {"@path": "(ex:knows|^ex:likes)+"}
         },
-        "where": [{"@id":"ex:a","bad":"?who"}],
+        "where": [{"@id":"ex:a","reaches":"?who"}],
         "select": ["?who"]
     });
-    let err = support::query_jsonld(&fluree, &ledger, &q).await;
-    assert!(err.is_err(), "(a|^b)+ should error");
-    let msg = format!("{}", err.unwrap_err());
-    assert!(
-        msg.contains("simple predicate IRI"),
-        "Error should mention 'simple predicate IRI', got: {msg}"
+    let rows = support::query_jsonld(&fluree, &ledger, &q)
+        .await
+        .unwrap()
+        .to_jsonld(&ledger.snapshot)
+        .unwrap();
+    assert_eq!(
+        normalize_rows(&rows),
+        normalize_rows(&json!([
+            ["ex:b"],
+            ["ex:c"],
+            ["ex:d"],
+            ["ex:e"],
+            ["ex:y"],
+            ["ex:z"]
+        ]))
     );
 }
 

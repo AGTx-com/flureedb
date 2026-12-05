@@ -248,6 +248,9 @@ impl PropertyPathOperator {
     /// follows **any** node→node edge — a subject-prefix scan keeping only `Ref`
     /// objects and skipping the reserved predicates (`rdf:type`, `f:reifies*`).
     async fn forward_step(&self, ctx: &ExecutionContext<'_>, node: &Sid) -> Result<Vec<Sid>> {
+        if let Some(machine) = &self.pattern.repeated_path {
+            return self.automaton_step(ctx, node, machine, true).await;
+        }
         if self.pattern.wildcard {
             let graphs = ctx.path_graphs()?;
             let mut out = Vec::new();
@@ -294,6 +297,9 @@ impl PropertyPathOperator {
     /// node→node edge backward — an object-prefix scan (OPST) skipping the
     /// reserved predicates.
     async fn backward_step(&self, ctx: &ExecutionContext<'_>, node: &Sid) -> Result<Vec<Sid>> {
+        if let Some(machine) = &self.pattern.repeated_path {
+            return self.automaton_step(ctx, node, machine, false).await;
+        }
         if self.pattern.wildcard {
             let graphs = ctx.path_graphs()?;
             let mut out = Vec::new();
@@ -326,6 +332,58 @@ impl PropertyPathOperator {
             !self.pattern.first_inverse,
         )
         .await
+    }
+
+    /// Evaluate one whole repeated unit. A visited (node, state) pair bounds
+    /// epsilon and data cycles without truncating the accepted path language.
+    async fn automaton_step(
+        &self,
+        ctx: &ExecutionContext<'_>,
+        node: &Sid,
+        machine: &crate::ir::path_automaton::PathAutomaton,
+        forward: bool,
+    ) -> Result<Vec<Sid>> {
+        let (edges, start, accept) = if forward {
+            (&machine.forward, machine.start, machine.accept)
+        } else {
+            (&machine.backward, machine.accept, machine.start)
+        };
+        let mut queue = VecDeque::from([(node.clone(), start)]);
+        let mut seen = HashSet::from([(node.clone(), start)]);
+        let mut accepted = HashSet::new();
+        let mut out = Vec::new();
+        while let Some((node, state)) = queue.pop_front() {
+            ctx.checkpoint()?;
+            if state == accept && accepted.insert(node.clone()) {
+                out.push(node.clone());
+            }
+            for edge in &edges[state] {
+                let next = match &edge.step {
+                    Some(step) => {
+                        self.read_step(
+                            ctx,
+                            std::slice::from_ref(&node),
+                            &step.predicates,
+                            step.inverse,
+                        )
+                        .await?
+                    }
+                    None => vec![node.clone()],
+                };
+                for next in next {
+                    if seen.insert((next.clone(), edge.to)) {
+                        if seen.len() > self.max_visited {
+                            return Err(QueryError::ResourceLimit(format!(
+                                "Property path exceeded max visited states ({})",
+                                self.max_visited
+                            )));
+                        }
+                        queue.push_back((next, edge.to));
+                    }
+                }
+            }
+        }
+        Ok(out)
     }
 
     /// Advance a frontier across one step in a chosen index direction: the
@@ -711,10 +769,7 @@ impl PropertyPathOperator {
         !self.pattern.wildcard
             && self.pattern.min_hops.is_none()
             && self.pattern.max_hops.is_none()
-            && matches!(
-                self.pattern.modifier,
-                PathModifier::ZeroOrMore | PathModifier::ZeroOrOne
-            )
+            && self.pattern.effective_min_hops() == 0
     }
 
     /// Every distinct RDF term of the active graph — each subject and each
@@ -830,10 +885,7 @@ impl PropertyPathOperator {
             // terms that never begin a hop. For the SPARQL shape that
             // universe is every term of the graph (pp16); for hop-bounded
             // (Cypher) shapes it stays the composite path's own domain.
-            if matches!(
-                self.pattern.modifier,
-                PathModifier::ZeroOrMore | PathModifier::ZeroOrOne
-            ) {
+            if self.pattern.effective_min_hops() == 0 {
                 if self.zero_length_spans_all_terms() {
                     for term in self.zero_length_universe(ctx).await? {
                         if let Binding::Sid { sid, .. } = &term {
@@ -1058,6 +1110,20 @@ impl PropertyPathOperator {
     /// ref objects when the leading step is inverse. Used to seed the
     /// both-unbound closure.
     async fn composite_start_candidates(&self, ctx: &ExecutionContext<'_>) -> Result<Vec<Sid>> {
+        if self.pattern.repeated_path.is_some() {
+            return Ok(self
+                .zero_length_universe(ctx)
+                .await?
+                .into_iter()
+                .filter_map(|b| {
+                    if let Binding::Sid { sid, .. } = b {
+                        Some(sid)
+                    } else {
+                        None
+                    }
+                })
+                .collect());
+        }
         let graphs = ctx.path_graphs()?;
         let mut seen: HashSet<Sid> = HashSet::new();
         let mut out = Vec::new();

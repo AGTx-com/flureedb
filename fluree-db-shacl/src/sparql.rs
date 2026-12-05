@@ -88,6 +88,8 @@ pub struct ConstraintFailure {
     pub severity: Severity,
     /// The graph being validated.
     pub graph_id: fluree_db_core::GraphId,
+    /// Outermost node whose validation failed; None for a literal focus.
+    pub focus_node: Option<Sid>,
 }
 
 impl ConstraintFailure {
@@ -106,28 +108,43 @@ impl ConstraintFailure {
     }
 }
 
-/// Collects the [`ConstraintFailure`]s of one validation pass (see
-/// `ShaclEngine::with_constraint_failures`). A constraint fails the same way
-/// for every focus node it runs on, so each distinct failure is kept once,
-/// with the order it first occurred in and the number of focus nodes.
+/// Collects distinct failures in first-occurrence order. The first outer focus
+/// is retained for report privacy without multiplying identical failures by targets.
 #[derive(Debug, Default)]
-pub struct ConstraintFailures(parking_lot::Mutex<HashMap<ConstraintFailure, (usize, usize)>>);
+pub struct ConstraintFailures(parking_lot::Mutex<HashMap<ConstraintFailure, FailureOccurrences>>);
+
+#[derive(Debug)]
+struct FailureOccurrences {
+    order: usize,
+    count: usize,
+    first_focus: Option<Sid>,
+}
 
 impl ConstraintFailures {
-    pub(crate) fn record(&self, failure: ConstraintFailure) {
+    pub(crate) fn record(&self, mut failure: ConstraintFailure) {
+        let first_focus = failure.focus_node.take();
         let mut seen = self.0.lock();
-        let next = seen.len();
-        seen.entry(failure).or_insert((next, 0)).1 += 1;
+        let order = seen.len();
+        seen.entry(failure)
+            .or_insert(FailureOccurrences {
+                order,
+                count: 0,
+                first_focus,
+            })
+            .count += 1;
     }
 
-    /// Each distinct failure recorded so far, with the number of focus nodes
-    /// it occurred for, in the order each first occurred.
+    /// Each distinct failure, its first outer focus and occurrence count,
+    /// in the order each first occurred.
     pub fn take(&self) -> Vec<(ConstraintFailure, usize)> {
         let mut failures: Vec<_> = std::mem::take(&mut *self.0.lock()).into_iter().collect();
-        failures.sort_unstable_by_key(|(_, (first, _))| *first);
+        failures.sort_unstable_by_key(|(_, occurrences)| occurrences.order);
         failures
             .into_iter()
-            .map(|(failure, (_, focus_nodes))| (failure, focus_nodes))
+            .map(|(mut failure, occurrences)| {
+                failure.focus_node = occurrences.first_focus;
+                (failure, occurrences.count)
+            })
             .collect()
     }
 }
@@ -389,7 +406,7 @@ fn check_subselect(sub: &SubSelect) -> std::result::Result<(), String> {
 /// query, implementing SHACL pre-binding semantics (solution-mapping
 /// injection: the pre-bound variables are bound in *every* scope, including
 /// otherwise-empty groups whose only content is a FILTER).
-fn inject_bindings(patterns: &mut Vec<Pattern>, bound: &[(VarId, Sid)]) {
+fn inject_bindings(patterns: &mut Vec<Pattern>, bound: &[(VarId, Binding)]) {
     for p in patterns.iter_mut() {
         match p {
             Pattern::Union(branches) => {
@@ -425,7 +442,7 @@ fn inject_bindings(patterns: &mut Vec<Pattern>, bound: &[(VarId, Sid)]) {
         0,
         Pattern::Values {
             vars: bound.iter().map(|(v, _)| *v).collect(),
-            rows: vec![bound.iter().map(|(_, s)| Binding::sid(s.clone())).collect()],
+            rows: vec![bound.iter().map(|(_, binding)| binding.clone()).collect()],
         },
     );
 }
@@ -570,6 +587,7 @@ pub(crate) struct SparqlConstraintCtx<'a> {
     /// shape's. Results keep the owning shape's severity, which the nested
     /// conformance check reads.
     pub failure_severity: Option<Severity>,
+    pub failure_focus: Option<&'a Sid>,
 }
 
 /// Whether an error of a constraint's query ends the validation whatever the
@@ -640,7 +658,7 @@ fn raised_whatever_the_severity(e: &QueryError) -> bool {
 /// ([`raised_whatever_the_severity`]).
 pub(crate) async fn validate_sparql_constraint(
     db: DataView<'_>,
-    focus: &Sid,
+    focus: &FocusNode,
     constraint: &SparqlConstraint,
     fallback_path: Option<&Sid>,
     severity: Severity,
@@ -671,6 +689,7 @@ pub(crate) async fn validate_sparql_constraint(
                 message,
                 severity: exec.failure_severity.unwrap_or(severity),
                 graph_id: db.graph.g_id,
+                focus_node: exec.failure_focus.cloned(),
             });
             Ok(Vec::new())
         }
@@ -680,7 +699,7 @@ pub(crate) async fn validate_sparql_constraint(
 
 async fn run_sparql_constraint(
     data: DataView<'_>,
-    focus: &Sid,
+    focus: &FocusNode,
     constraint: &SparqlConstraint,
     fallback_path: Option<&Sid>,
     severity: Severity,
@@ -720,6 +739,18 @@ async fn run_sparql_constraint(
     let mut query =
         lowered.map_err(|e| constraint_failure(format!("failed to lower sh:select query: {e}")))?;
 
+    // Share Core's RDF list view, including virtual focus-node identities.
+    if let Some(view) = data.list_view {
+        fluree_db_query::list_view::rewrite_query(
+            &mut query,
+            view,
+            &|iri| match exec.iri_encoder {
+                Some(encoder) => encoder.encode_iri(iri),
+                None => db.snapshot.encode_iri(iri),
+            },
+        );
+    }
+
     // Lowered variables register under their `?`-prefixed surface name.
     let this_var = vars.get_or_insert("?this");
     let value_var = vars.get_or_insert("?value");
@@ -733,7 +764,28 @@ async fn run_sparql_constraint(
         })
         .collect();
 
-    let mut bound = vec![(this_var, focus.clone())];
+    let (focus_binding, focus_value) = match focus {
+        FocusNode::Node(sid) => (
+            Binding::sid(sid.clone()),
+            MaterializedValue {
+                value: FlakeValue::Ref(sid.clone()),
+                datatype: None,
+                lang: None,
+            },
+        ),
+        FocusNode::Literal(lit) => (
+            match &lit.lang {
+                Some(lang) => Binding::lit_lang(lit.value.clone(), lang.as_str()),
+                None => Binding::lit(lit.value.clone(), lit.datatype.clone()),
+            },
+            MaterializedValue {
+                value: lit.value.clone(),
+                datatype: Some(lit.datatype.clone()),
+                lang: lit.lang.clone(),
+            },
+        ),
+    };
+    let mut bound = vec![(this_var, focus_binding)];
     // Whether the constraint uses `$PATH` is read off the LOWERED variable
     // set, which is exact. Scanning the query text instead would fire on a
     // `$PATH` inside a string literal and turn a valid node-shape constraint
@@ -748,7 +800,7 @@ async fn run_sparql_constraint(
                     .to_string(),
             ));
         };
-        bound.push((vars.get_or_insert("?PATH"), path.clone()));
+        bound.push((vars.get_or_insert("?PATH"), Binding::sid(path.clone())));
     }
     inject_bindings(&mut query.patterns, &bound);
 
@@ -814,9 +866,9 @@ async fn run_sparql_constraint(
                 .get(row, value_var)
                 .and_then(|b| materialize_binding(b, &ctx, db))
                 .unwrap_or_else(|| MaterializedValue {
-                    value: FlakeValue::Ref(focus.clone()),
-                    datatype: None,
-                    lang: None,
+                    value: focus_value.value.clone(),
+                    datatype: focus_value.datatype.clone(),
+                    lang: focus_value.lang.clone(),
                 });
             let result_path = batch
                 .get(row, path_var)
@@ -840,7 +892,7 @@ async fn run_sparql_constraint(
                         let mut msg = template.clone();
                         for (name, id) in &template_vars {
                             let rendered = if name == "this" {
-                                Some(render_value(&FlakeValue::Ref(focus.clone()), &ctx))
+                                Some(render_value(&focus_value.value, &ctx))
                             } else {
                                 batch
                                     .get(row, *id)
@@ -859,7 +911,7 @@ async fn run_sparql_constraint(
                 .unwrap_or_else(|| "SPARQL constraint violation".to_string());
 
             results.push(ValidationResult {
-                focus_node: FocusNode::Node(focus.clone()),
+                focus_node: focus.clone(),
                 result_path,
                 source_shape: source_shape.clone(),
                 source_constraint: Some(constraint.source.clone()),
@@ -880,7 +932,7 @@ async fn run_sparql_constraint(
 mod tests {
     use super::raised_whatever_the_severity;
     use fluree_db_core::storage::residency::{FetchKind, NeedFetch};
-    use fluree_db_core::{ContentId, ContentKind, QueryCancellationReason};
+    use fluree_db_core::{ContentId, ContentKind, QueryCancellationReason, Sid};
     use fluree_db_query::binding::BatchError;
     use fluree_db_query::eval::{ArithmeticError, ComparisonError};
     use fluree_db_query::QueryError;
@@ -1091,6 +1143,7 @@ mod tests {
             message: format!("{constraint} cannot run"),
             severity,
             graph_id: 0,
+            focus_node: None,
         };
         let failures = ConstraintFailures::default();
         for f in [
@@ -1111,5 +1164,12 @@ mod tests {
             ]
         );
         assert!(failures.take().is_empty());
+        let mut first = failure("ex:a", Severity::Violation);
+        first.focus_node = Some(Sid::new(1, "first"));
+        let mut second = first.clone();
+        second.focus_node = Some(Sid::new(1, "second"));
+        failures.record(first.clone());
+        failures.record(second);
+        assert_eq!(failures.take(), vec![(first, 2)]);
     }
 }

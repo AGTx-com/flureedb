@@ -72,3 +72,5 @@ The files include binary SHA-256 hashes and passing controls. These runs documen
 ## Fixed-build verification
 
 See [the fixed-build HTTP results](18-named-shape-qualified-counts/results-fixed.json) for the exact binary SHA-256 and all 28 outcomes. The final build uses `CARGO_PROFILE_DEV_DEBUG=0 CARGO_INCREMENTAL=0 cargo build -p fluree-db-cli --no-default-features --features server,shacl` with Rust 1.97.0. All 28 HTTP cases pass. API and SHACL library unit suites with `fluree-db-api/shacl` enabled pass 1,043 tests, with one pre-existing ignored test. Scoped Clippy (`--lib --tests`, `-D warnings`), workspace formatting and an independent code review also pass.
+
+Literal SHACL-SPARQL execution is subsequently extended by [25](25-literal-shacl-sparql-focus.md); malformed constraints still fail closed. Unsupported Core paths from literals remain separate.

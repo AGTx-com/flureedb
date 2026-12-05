@@ -631,7 +631,9 @@ fn path_text(path: &PropertyPathPattern, snapshot: &LedgerSnapshot) -> String {
     } else {
         step(&path.predicates, path.first_inverse)
     };
-    let unit = if path.sequence_steps.is_empty() {
+    let unit = if let Some(machine) = &path.repeated_path {
+        machine.expression.render(&iri)
+    } else if path.sequence_steps.is_empty() {
         first
     } else {
         let steps = path

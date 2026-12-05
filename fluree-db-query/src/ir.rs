@@ -38,6 +38,7 @@ pub mod expression;
 pub mod graph_reads;
 pub mod grouping;
 pub mod path;
+pub mod path_automaton;
 pub mod pattern;
 pub mod projection;
 pub mod query;
