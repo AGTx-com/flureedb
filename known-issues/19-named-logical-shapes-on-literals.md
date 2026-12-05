@@ -1,6 +1,6 @@
 # 19. A named logical wrapper rejects conforming literal values
 
-Confirmed 4 December 2026 on stock Fluree DB v4.2.9 (`3b8d19e649a6`), over HTTP. **Fixed in `BUG19_FIX_COMMIT`, with guards in `LITERAL_GUARD_COMMIT` for unsupported literal constraints.** The original binary observations below are retained as before-fix evidence.
+Confirmed 4 December 2026 on stock Fluree DB v4.2.9 (`3b8d19e649a6`), over HTTP. **Fixed in `1dd8388`, with guards in `ac0e3ad` for unsupported literal constraints.** The original binary observations below are retained as before-fix evidence.
 
 **Severity:** wrong refusals. A decimal or string satisfying a named `sh:or` wrapper is refused when a property reaches that wrapper through `sh:node`.
 
@@ -47,7 +47,7 @@ Source inspected at `main` `2c7d41d`:
 
 ## Fix and limits
 
-`BUG19_FIX_COMMIT` resolves the complete compiled node shape for literal focus values, preserving datatype and language through logical wrappers. Literal validation now honors deactivation, uses the existing recursion convention with a term-aware guard, and checks required property values as well as minimum counts.
+`1dd8388` resolves the complete compiled node shape for literal focus values, preserving datatype and language through logical wrappers. Literal validation now honors deactivation, uses the existing recursion convention with a term-aware guard, and checks required property values as well as minimum counts.
 
 [JSON-LD regression tests](../fluree-db-api/src/shacl_tests/bug19_regressions.rs) cover decimal/string acceptance, boolean rejection, wrapper chains, datatype controls, language tags, deactivation, recursion, `sh:not`, `sh:xone`, and mixed literal value/property constraints. The original wrapper regressions failed before the fix. The HTTP reproduction covers the original SPARQL-input cases.
 
