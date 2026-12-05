@@ -1327,7 +1327,8 @@ impl Fluree {
         txn_payload: JsonValue,
         store_raw_txn: bool,
     ) -> CommitOpts {
-        if commit_opts.raw_txn_upload.is_none() && commit_opts.raw_txn_id.is_none() && store_raw_txn {
+        if commit_opts.raw_txn_upload.is_none() && commit_opts.raw_txn_id.is_none() && store_raw_txn
+        {
             let content_store = self.content_store(ledger_id);
             commit_opts.with_raw_txn_spawned(content_store, txn_payload)
         } else {
