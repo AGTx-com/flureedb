@@ -2212,7 +2212,7 @@ mod tests {
             .unwrap();
         snapshot
             .graph_registry
-            .apply_delta(&["urn:test:first", "urn:test:second"]);
+            .apply_delta(["urn:test:first", "urn:test:second"]);
         let mut state = LedgerState::new(snapshot, Novelty::new(0));
         let first = Sid::new(200, "first");
         let second = Sid::new(200, "second");
