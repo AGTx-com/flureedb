@@ -828,3 +828,86 @@ async fn shacl_untouched_same_graph_constraint_failure_is_redacted_and_rolled_ba
         "the rejected literal must not be committed"
     );
 }
+
+#[tokio::test]
+async fn shacl_sparql_named_additional_reference_graph_resolves_mapping() {
+    let fluree = FlureeBuilder::memory().build_memory();
+    let name = "shacl/named-additional-reference:main";
+    let ledger = fluree.create_ledger(name).await.unwrap();
+    let seed = format!(
+        r#"
+        @prefix ex: <http://example.org/ns/> .
+        @prefix sh: <http://www.w3.org/ns/shacl#> .
+        @prefix f: <https://ns.flur.ee/db#> .
+        ex:RootShape a sh:NodeShape ; sh:targetClass ex:Root ;
+            sh:sparql [ sh:message "code has no reference mapping" ;
+                sh:select "PREFIX ex: <http://example.org/ns/> SELECT $this WHERE {{ $this ex:code ?code . FILTER NOT EXISTS {{ GRAPH ex:reference {{ ?entry ex:notation ?code }} }} }}" ] .
+        GRAPH ex:reference {{ ex:entry ex:notation "known" . }}
+        GRAPH ex:other {{ ex:unrelatedEntry ex:notation "unknown" . }}
+        GRAPH <urn:fluree:{name}#config> {{
+            <urn:config:main> a f:LedgerConfig ; f:shaclDefaults <urn:config:shacl> .
+            <urn:config:shacl> f:shaclEnabled true ;
+                f:additionalDataSource <urn:config:reference-ref> .
+            <urn:config:reference-ref> a f:GraphRef ; f:graphSource <urn:config:reference-source> .
+            <urn:config:reference-source> f:graphSelector ex:reference .
+        }}
+    "#
+    );
+    let ledger = fluree
+        .stage_owned(ledger)
+        .upsert_turtle(&seed)
+        .execute()
+        .await
+        .expect("install exact named reference source")
+        .ledger;
+    let query = json!({
+        "@context": shacl_context(), "select": "?code",
+        "where": {"@graph": "ex:reference", "@id": "?entry", "ex:notation": "?code"}
+    });
+    let rows = fluree
+        .query(&crate::GraphDb::from_ledger_state(&ledger), &query)
+        .await
+        .expect("ordinary query can read the reference graph")
+        .to_jsonld(&ledger.snapshot)
+        .unwrap();
+    assert_eq!(rows, json!(["known"]));
+    let ledger = fluree
+        .upsert(
+            ledger,
+            &json!({
+                "@context": shacl_context(), "@id": "ex:root", "@type": "ex:Root",
+                "ex:revision": 1, "ex:code": "known"
+            }),
+        )
+        .await
+        .expect("SHACL GRAPH inside NOT EXISTS must see the configured mapping")
+        .ledger;
+    let before = ledger.t();
+    let err = fluree.upsert(ledger, &json!({
+        "@context": shacl_context(), "@id": "ex:root", "ex:revision": 2, "ex:code": "unknown"
+    })).await.expect_err("a mapping only in another graph must not satisfy the reference lookup");
+    let message = shacl_violation_message(err);
+    assert!(
+        message.contains("code has no reference mapping"),
+        "{message}"
+    );
+    assert_revision_unchanged(&fluree, name, before).await;
+    let ledger = fluree.ledger(name).await.unwrap();
+    let rows = fluree
+        .query(
+            &crate::GraphDb::from_ledger_state(&ledger),
+            &json!({
+                "@context": shacl_context(), "select": "?code",
+                "where": {"@id": "ex:root", "ex:code": "?code"}
+            }),
+        )
+        .await
+        .unwrap()
+        .to_jsonld(&ledger.snapshot)
+        .unwrap();
+    assert_eq!(
+        rows,
+        json!(["known"]),
+        "the rejected mapping must not change the root"
+    );
+}

@@ -602,10 +602,9 @@ async fn checks_read_the_transactions_own_changes_to_a_source() {
     );
 }
 
-/// Records are checked when they are written: a change to a source alone does
-/// not re-check the records that read it.
+/// A source-only change rechecks records that depend on that exact source.
 #[tokio::test]
-async fn a_source_change_does_not_recheck_records_already_written() {
+async fn a_source_change_rechecks_records_already_written() {
     let catalog = in_graph(CATALOG, "ex:coffee a ex:Commodity .");
     let (fluree, ledger_id) = ledger(
         "it/additional-data/recheck",
@@ -622,19 +621,22 @@ async fn a_source_change_does_not_recheck_records_already_written() {
         .await
         .expect("listing references a catalog commodity");
 
-    sparql_update(
-        &fluree,
-        &ledger_id,
-        &format!("DELETE DATA {{ GRAPH <{CATALOG}> {{ ex:coffee a ex:Commodity }} }}"),
-    )
-    .await
-    .expect("removing a commodity does not re-check the listings that use it");
+    let before = fluree.ledger(&ledger_id).await.unwrap().t();
+    assert_violation(
+        sparql_update(
+            &fluree,
+            &ledger_id,
+            &format!("DELETE DATA {{ GRAPH <{CATALOG}> {{ ex:coffee a ex:Commodity }} }}"),
+        )
+        .await,
+        "removing a referenced commodity invalidates an existing listing",
+    );
+    assert_eq!(fluree.ledger(&ledger_id).await.unwrap().t(), before);
 
     let touched = in_graph(ORG_A, r#"ex:listing-1 ex:label "coffee, 1kg" ."#);
-    assert_violation(
-        write(&fluree, &ledger_id, &touched).await,
-        "the listing is checked again when it is next written",
-    );
+    write(&fluree, &ledger_id, &touched)
+        .await
+        .expect("the rejected source edit leaves the listing valid");
 }
 
 #[tokio::test]
