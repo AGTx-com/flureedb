@@ -4,6 +4,8 @@ use serde_json::{json, Value as JsonValue};
 
 #[path = "shacl_tests/bug18_regressions.rs"]
 mod bug18_regressions;
+#[path = "shacl_tests/bug19_regressions.rs"]
+mod bug19_regressions;
 
 fn default_context() -> JsonValue {
     json!({

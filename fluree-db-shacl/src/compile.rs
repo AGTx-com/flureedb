@@ -36,7 +36,7 @@ pub enum TargetType {
 
 /// A literal `sh:targetNode` target: the value plus the datatype / language
 /// needed to validate and report it faithfully.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct LiteralTarget {
     pub value: FlakeValue,
     pub datatype: Sid,
