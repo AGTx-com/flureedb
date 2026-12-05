@@ -927,6 +927,37 @@ fn validate_shape<'a>(
     })
 }
 
+/// A check that cannot run must remain a failure, including under sh:not.
+/// Use the same severity/mode handling as unavailable SPARQL constraints.
+fn record_literal_failure(
+    db: DataView<'_>,
+    source: &Sid,
+    kind: crate::sparql::ConstraintFailureKind,
+    message: &str,
+    severity: Severity,
+    class_ctx: Option<ClassMembershipCtx<'_>>,
+) -> Result<()> {
+    let failure = crate::sparql::ConstraintFailure {
+        kind,
+        constraint: db
+            .graph
+            .snapshot
+            .decode_sid(source)
+            .unwrap_or_else(|| source.to_string()),
+        message: message.to_string(),
+        severity: class_ctx
+            .and_then(|c| c.failure_severity)
+            .unwrap_or(severity),
+        graph_id: db.graph.g_id,
+    };
+    if let Some(failures) = class_ctx.and_then(|c| c.failures) {
+        failures.record(failure);
+        Ok(())
+    } else {
+        Err(failure.into_error())
+    }
+}
+
 /// Validate a literal `sh:targetNode` target against a shape.
 ///
 /// A literal has no graph presence: value constraints evaluate against the
@@ -972,6 +1003,19 @@ async fn validate_literal_focus<'a>(
             graph_id: None,
         });
     };
+
+    // The SPARQL pre-binding path currently accepts graph nodes only. Never
+    // silently skip these constraints when resolving a literal node shape.
+    for constraint in shape.sparql_constraints.iter().filter(|c| !c.deactivated) {
+        record_literal_failure(
+            db,
+            &constraint.source,
+            crate::sparql::ConstraintFailureKind::Sparql,
+            "sh:sparql does not support a literal focus",
+            shape.severity,
+            class_ctx,
+        )?;
+    }
 
     // Direct value constraints: the value node is the literal itself.
     for constraint in &shape.node_constraints {
@@ -1079,6 +1123,31 @@ async fn validate_literal_focus<'a>(
     // Forward property paths over a literal have an empty value set. Check
     // set-level requirements too (notably sh:hasValue), not just minCount.
     for prop_shape in &shape.property_shapes {
+        if !prop_shape.path.is_empty_from_literal() {
+            record_literal_failure(
+                db,
+                &prop_shape.id,
+                crate::sparql::ConstraintFailureKind::UnsupportedLiteralPath,
+                "this sh:path cannot be evaluated from a literal focus",
+                prop_shape.severity,
+                class_ctx,
+            )?;
+            continue;
+        }
+        for constraint in prop_shape
+            .sparql_constraints
+            .iter()
+            .filter(|c| !c.deactivated)
+        {
+            record_literal_failure(
+                db,
+                &constraint.source,
+                crate::sparql::ConstraintFailureKind::Sparql,
+                "sh:sparql does not support a literal focus",
+                prop_shape.severity,
+                class_ctx,
+            )?;
+        }
         for constraint in &prop_shape.constraints {
             let violations = match constraint {
                 Constraint::QualifiedValueShape {

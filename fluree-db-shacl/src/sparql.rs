@@ -55,10 +55,17 @@ use fluree_vocab::shacl as sh_vocab;
 use std::collections::HashMap;
 use std::sync::Arc;
 
-/// A `sh:sparql` constraint that could not run: its query does not parse,
-/// lower or plan, or it uses `$PATH` where nothing can bind it.
+/// The evaluator that could not run a constraint.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ConstraintFailureKind {
+    Sparql,
+    UnsupportedLiteralPath,
+}
+
+/// A constraint that could not run: an unsupported literal path, or a
+/// `sh:sparql` query that cannot parse, lower, plan or bind its focus/path.
 ///
-/// Raised as [`ShaclError::SparqlConstraint`] unless the validation pass
+/// Raised as the corresponding [`ShaclError`] unless the validation pass
 /// collects failures ([`ConstraintFailures`]), in which case it is recorded
 /// with the severity of the shape that owns the constraint (of the outermost
 /// reporting shape, when that shape is checked as a nested shape) and the
@@ -69,6 +76,8 @@ use std::sync::Arc;
 /// same error; anything else is logged.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct ConstraintFailure {
+    /// The evaluator that could not run the constraint.
+    pub kind: ConstraintFailureKind,
     /// The constraint's IRI.
     pub constraint: String,
     /// Why it could not run.
@@ -84,9 +93,15 @@ pub struct ConstraintFailure {
 impl ConstraintFailure {
     /// The error the failure raises when nothing collects it.
     pub fn into_error(self) -> ShaclError {
-        ShaclError::SparqlConstraint {
-            constraint: self.constraint,
-            message: self.message,
+        match self.kind {
+            ConstraintFailureKind::Sparql => ShaclError::SparqlConstraint {
+                constraint: self.constraint,
+                message: self.message,
+            },
+            ConstraintFailureKind::UnsupportedLiteralPath => ShaclError::UnsupportedLiteralPath {
+                constraint: self.constraint,
+                message: self.message,
+            },
         }
     }
 }
@@ -99,7 +114,7 @@ impl ConstraintFailure {
 pub struct ConstraintFailures(parking_lot::Mutex<HashMap<ConstraintFailure, (usize, usize)>>);
 
 impl ConstraintFailures {
-    fn record(&self, failure: ConstraintFailure) {
+    pub(crate) fn record(&self, failure: ConstraintFailure) {
         let mut seen = self.0.lock();
         let next = seen.len();
         seen.entry(failure).or_insert((next, 0)).1 += 1;
@@ -651,6 +666,7 @@ pub(crate) async fn validate_sparql_constraint(
             Some(failures),
         ) => {
             failures.record(ConstraintFailure {
+                kind: ConstraintFailureKind::Sparql,
                 constraint,
                 message,
                 severity: exec.failure_severity.unwrap_or(severity),
@@ -1067,9 +1083,10 @@ mod tests {
     /// a Violation must not be counted into a Warning.
     #[test]
     fn constraint_failures_count_each_distinct_failure_once() {
-        use super::{ConstraintFailure, ConstraintFailures};
+        use super::{ConstraintFailure, ConstraintFailureKind, ConstraintFailures};
         use crate::compile::Severity;
         let failure = |constraint: &str, severity| ConstraintFailure {
+            kind: ConstraintFailureKind::Sparql,
             constraint: constraint.to_string(),
             message: format!("{constraint} cannot run"),
             severity,

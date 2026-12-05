@@ -8,6 +8,24 @@ use serde_json::{json, Value};
 /// The target remains an IRI, while its property values may be literals.
 /// `definitions` includes targetless shapes that must be resolved by reference.
 async fn literal_case(definitions: Vec<Value>, constraint: Value, value: Value, pass: bool) {
+    let result = literal_result(definitions, constraint, value).await;
+    if pass {
+        result.expect("literal conforming to the complete referenced shape must pass");
+    } else {
+        let message =
+            shacl_violation_message(result.expect_err("nonconforming literal must be refused"));
+        assert!(
+            message.contains("SHACL") || message.contains("sh:"),
+            "{message}"
+        );
+    }
+}
+
+async fn literal_result(
+    definitions: Vec<Value>,
+    constraint: Value,
+    value: Value,
+) -> crate::Result<()> {
     let fluree = FlureeBuilder::memory().build_memory();
     let mut shapes = definitions;
     let mut property = constraint;
@@ -38,16 +56,7 @@ async fn literal_case(definitions: Vec<Value>, constraint: Value, value: Value, 
             }),
         )
         .await;
-    if pass {
-        result.expect("literal conforming to the complete referenced shape must pass");
-    } else {
-        let message =
-            shacl_violation_message(result.expect_err("nonconforming literal must be refused"));
-        assert!(
-            message.contains("SHACL") || message.contains("sh:"),
-            "{message}"
-        );
-    }
+    result.map(|_| ())
 }
 
 fn alternatives() -> Vec<Value> {
@@ -205,5 +214,62 @@ async fn bug19_named_not_and_xone_check_literal_alternatives() {
             )
             .await;
         }
+    }
+}
+
+#[tokio::test]
+async fn bug19_unsupported_literal_checks_cannot_be_silently_accepted_or_negated() {
+    for inner in [
+        json!({"sh:sparql": {"sh:select": "SELECT $this WHERE { FILTER(true) }"}}),
+        json!({"sh:property": [{"sh:path": {"@id": "ex:p"},
+                               "sh:sparql": {"sh:select": "SELECT $this WHERE { FILTER(true) }"}}]}),
+        json!({"sh:property": [{"sh:path": {"sh:zeroOrOnePath": {"@id": "ex:p"}}, "sh:maxCount": 0}]}),
+        json!({"sh:property": [{"sh:path": {"sh:inversePath": {"@id": "ex:p"}}, "sh:maxCount": 0}]}),
+    ] {
+        for operator in ["sh:node", "sh:not"] {
+            for severity in ["sh:Violation", "sh:Warning"] {
+                let mut shape = inner.clone();
+                shape["@id"] = json!("ex:Unsupported");
+                shape["@type"] = json!("sh:NodeShape");
+                let mut constraint = json!({"sh:severity": {"@id": severity}});
+                constraint[operator] = json!({"@id": "ex:Unsupported"});
+                let result = literal_result(vec![shape], constraint, json!("hello")).await;
+                if severity == "sh:Warning" {
+                    result.expect("unsupported nested check must preserve outer warning severity");
+                } else {
+                    let error = result
+                        .expect_err("unsupported literal check must fail even under sh:not")
+                        .to_string();
+                    assert!(error.contains("literal focus"), "{operator}: {error}");
+                }
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn bug19_deactivated_sparql_does_not_block_literal_validation() {
+    literal_case(
+        vec![json!({"@id": "ex:Inactive", "@type": "sh:NodeShape",
+            "sh:sparql": {"sh:deactivated": true, "sh:select": "SELECT $this WHERE { FILTER(true) }"}})],
+        json!({"sh:node": {"@id": "ex:Inactive"}}), json!("hello"), true,
+    ).await;
+}
+
+#[tokio::test]
+async fn bug19_forward_only_composite_paths_are_empty_from_literals() {
+    for path in [
+        json!({"@list": [{"@id": "ex:p"}, {"sh:inversePath": {"@id": "ex:q"}}]}),
+        json!({"sh:alternativePath": {"@list": [{"@id": "ex:p"}, {"@id": "ex:q"}]}}),
+        json!({"sh:oneOrMorePath": {"@id": "ex:p"}}),
+    ] {
+        literal_case(
+            vec![json!({"@id": "ex:EmptyPath", "@type": "sh:NodeShape",
+                "sh:property": [{"sh:path": path, "sh:maxCount": 0}]})],
+            json!({"sh:node": {"@id": "ex:EmptyPath"}}),
+            json!("hello"),
+            true,
+        )
+        .await;
     }
 }

@@ -4405,7 +4405,7 @@ pub async fn validate_view_with_shacl(
             graph = failure.graph_id,
             focus_nodes,
             message = %failure.message,
-            "sh:sparql constraint could not run (non-violation severity or warn-mode graph, continuing)"
+            "SHACL constraint could not run (non-violation severity or warn-mode graph, continuing)"
         );
     }
 

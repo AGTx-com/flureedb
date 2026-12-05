@@ -36,6 +36,10 @@ pub enum ShaclError {
     #[error("Invalid sh:sparql constraint {constraint}: {message}")]
     SparqlConstraint { constraint: String, message: String },
 
+    /// A property path cannot currently be evaluated from a literal focus.
+    #[error("Unsupported literal focus path on shape {constraint}: {message}")]
+    UnsupportedLiteralPath { constraint: String, message: String },
+
     /// Shape references unknown shape
     #[error("Shape {referrer} references unknown shape {referenced}")]
     UnknownShapeReference { referrer: Sid, referenced: Sid },
