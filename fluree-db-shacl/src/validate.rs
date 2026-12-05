@@ -1520,16 +1520,20 @@ fn validate_nested_shape<'a>(
 ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Vec<ValidationResult>>> + Send + 'a>>
 {
     Box::pin(async move {
-        // If the NestedShape has no inline constraints, try to find the referenced shape
-        // in all_shapes (for top-level shapes referenced by ID in sh:and/or/xone)
-        if nested.property_constraints.is_empty()
-            && nested.node_constraints.is_empty()
-            && nested.value_constraints.is_empty()
-        {
+        // A path-less nested shape may contain only a partial copy of its
+        // value constraints. Prefer its complete compiled node shape so its
+        // property and logical constraints, deactivation and severity survive.
+        // Path-bearing inline shapes retain their property-shape evaluation.
+        if nested.property_constraints.is_empty() {
             if let Some(ref_shape) = all_shapes.iter().find(|s| s.id == nested.id) {
                 return validate_shape(db, focus_node, ref_shape, all_shapes, class_ctx, active)
                     .await;
             }
+        }
+        if nested.property_constraints.is_empty()
+            && nested.node_constraints.is_empty()
+            && nested.value_constraints.is_empty()
+        {
             // Shape not found and no inline constraints — treat as unresolved.
             // Return a violation to prevent sh:or from being trivially true.
             return Ok(vec![ValidationResult {
@@ -2487,6 +2491,15 @@ async fn check_value_against_nested_shape<'a>(
     class_ctx: Option<ClassMembershipCtx<'a>>,
     active: &'a ActiveShapeChecks,
 ) -> Result<bool> {
+    // IRI and blank-node values need the complete shape, including any
+    // property constraints omitted from the nested value-constraint copy.
+    if let FlakeValue::Ref(sid) = value {
+        let nested_results =
+            validate_nested_shape(db, sid, nested, parent_shape, all_shapes, class_ctx, active)
+                .await?;
+        return Ok(conforms(&nested_results));
+    }
+
     // If the nested shape has value-level constraints (e.g. sh:datatype without sh:path),
     // check them directly against the value/datatype.
     if !nested.value_constraints.is_empty() {
@@ -2528,14 +2541,6 @@ async fn check_value_against_nested_shape<'a>(
             }
         }
         return Ok(true);
-    }
-
-    // For IRI/blank-node values, evaluate the nested shape against the value as a focus node
-    if let FlakeValue::Ref(sid) = value {
-        let nested_results =
-            validate_nested_shape(db, sid, nested, parent_shape, all_shapes, class_ctx, active)
-                .await?;
-        return Ok(conforms(&nested_results));
     }
 
     // Literal value with no value_constraints — can't evaluate meaningfully.

@@ -2,6 +2,9 @@ use crate::{ApiError, FlureeBuilder};
 use fluree_db_transact::TransactError;
 use serde_json::{json, Value as JsonValue};
 
+#[path = "shacl_tests/bug18_regressions.rs"]
+mod bug18_regressions;
+
 fn default_context() -> JsonValue {
     json!({
         "xsd": "http://www.w3.org/2001/XMLSchema#",
