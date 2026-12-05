@@ -1,0 +1,176 @@
+{
+  "version": "fluree 4.2.9",
+  "binary_sha256": "6933095fee7b3bc5fec24e4b3e564311cf2e81cb7e98d4a3fbcf5b791e3d5c08",
+  "selection": "both",
+  "results": [
+    {
+      "case": "named / max: one role plus one non-role",
+      "expected": "pass",
+      "actual": "pass",
+      "matches": true
+    },
+    {
+      "case": "named / max: two roles",
+      "expected": "reject",
+      "actual": "reject",
+      "matches": true
+    },
+    {
+      "case": "named / min: one role plus one non-role",
+      "expected": "reject",
+      "actual": "reject",
+      "matches": true
+    },
+    {
+      "case": "named / min: two roles",
+      "expected": "pass",
+      "actual": "pass",
+      "matches": true
+    },
+    {
+      "case": "named-property-only / max: one role plus one non-role",
+      "expected": "pass",
+      "actual": "pass",
+      "matches": true
+    },
+    {
+      "case": "named-property-only / max: two roles",
+      "expected": "reject",
+      "actual": "reject",
+      "matches": true
+    },
+    {
+      "case": "named-property-only / min: one role plus one non-role",
+      "expected": "reject",
+      "actual": "reject",
+      "matches": true
+    },
+    {
+      "case": "named-property-only / min: two roles",
+      "expected": "pass",
+      "actual": "pass",
+      "matches": true
+    },
+    {
+      "case": "inline / max: one role plus one non-role",
+      "expected": "pass",
+      "actual": "pass",
+      "matches": true
+    },
+    {
+      "case": "inline / max: two roles",
+      "expected": "reject",
+      "actual": "reject",
+      "matches": true
+    },
+    {
+      "case": "inline / min: one role plus one non-role",
+      "expected": "reject",
+      "actual": "reject",
+      "matches": true
+    },
+    {
+      "case": "inline / min: two roles",
+      "expected": "pass",
+      "actual": "pass",
+      "matches": true
+    },
+    {
+      "case": "inline-with-kind / max: one role plus one non-role",
+      "expected": "pass",
+      "actual": "pass",
+      "matches": true
+    },
+    {
+      "case": "inline-with-kind / max: two roles",
+      "expected": "reject",
+      "actual": "reject",
+      "matches": true
+    },
+    {
+      "case": "inline-with-kind / min: one role plus one non-role",
+      "expected": "reject",
+      "actual": "reject",
+      "matches": true
+    },
+    {
+      "case": "inline-with-kind / min: two roles",
+      "expected": "pass",
+      "actual": "pass",
+      "matches": true
+    },
+    {
+      "case": "named-wrapper / decimal",
+      "expected": "pass",
+      "actual": "pass",
+      "matches": true
+    },
+    {
+      "case": "named-wrapper / text",
+      "expected": "pass",
+      "actual": "pass",
+      "matches": true
+    },
+    {
+      "case": "named-wrapper / boolean",
+      "expected": "reject",
+      "actual": "reject",
+      "matches": true
+    },
+    {
+      "case": "named / decimal",
+      "expected": "pass",
+      "actual": "pass",
+      "matches": true
+    },
+    {
+      "case": "named / text",
+      "expected": "pass",
+      "actual": "pass",
+      "matches": true
+    },
+    {
+      "case": "named / boolean",
+      "expected": "reject",
+      "actual": "reject",
+      "matches": true
+    },
+    {
+      "case": "inline / decimal",
+      "expected": "pass",
+      "actual": "pass",
+      "matches": true
+    },
+    {
+      "case": "inline / text",
+      "expected": "pass",
+      "actual": "pass",
+      "matches": true
+    },
+    {
+      "case": "inline / boolean",
+      "expected": "reject",
+      "actual": "reject",
+      "matches": true
+    },
+    {
+      "case": "direct / decimal",
+      "expected": "pass",
+      "actual": "pass",
+      "matches": true
+    },
+    {
+      "case": "direct / text",
+      "expected": "reject",
+      "actual": "reject",
+      "matches": true
+    },
+    {
+      "case": "direct / boolean",
+      "expected": "reject",
+      "actual": "reject",
+      "matches": true
+    }
+  ],
+  "wrong_outcomes": 0
+}

@@ -48,7 +48,7 @@ type ClassMembershipCache = Mutex<HashMap<(Sid, Sid, GraphId), bool>>;
 /// leaves recursive validation undefined. One set is created per top-level
 /// validation entry point; entries are removed on exit, so the set only
 /// reflects the live call stack.
-type ActiveShapeChecks = Mutex<HashSet<(Sid, ShapeId)>>;
+type ActiveShapeChecks = Mutex<HashSet<(FocusNode, ShapeId)>>;
 
 /// Threaded context for resolving `sh:class` value membership: the extra
 /// vocabulary graphs to union into the `rdf:type` / `rdfs:subClassOf` lookup
@@ -321,13 +321,13 @@ impl ShaclEngine {
         self
     }
 
-    /// Record an `sh:sparql` constraint that cannot run (its query does not
-    /// parse, lower or plan) in `failures`, with its shape's severity (or,
+    /// Record a constraint that cannot run (an unsupported literal path or
+    /// a SPARQL query that cannot parse, lower, plan or bind) with its severity (or,
     /// when the shape is checked as a nested shape, the outermost reporting
     /// shape's), instead of raising it; validation continues with the shape's other
     /// constraints. For a caller that applies severity and validation mode to
     /// such a failure (the transaction path). Without it the failure is
-    /// raised as `ShaclError::SparqlConstraint`.
+    /// raised as the corresponding `ShaclError`.
     pub fn with_constraint_failures(
         mut self,
         failures: Arc<crate::sparql::ConstraintFailures>,
@@ -866,7 +866,7 @@ fn validate_shape<'a>(
         // Recursion guard: a (focus, shape) pair already on the call stack
         // (via sh:node / logical shape references over cyclic data) is assumed
         // conforming so validation terminates.
-        let guard_key = (focus_node.clone(), shape.id.clone());
+        let guard_key = (FocusNode::Node(focus_node.clone()), shape.id.clone());
         if !active.lock().insert(guard_key.clone()) {
             return Ok(Vec::new());
         }
@@ -927,13 +927,44 @@ fn validate_shape<'a>(
     })
 }
 
+/// A check that cannot run must remain a failure, including under sh:not.
+/// Use the same severity/mode handling as unavailable SPARQL constraints.
+fn record_literal_failure(
+    db: DataView<'_>,
+    source: &Sid,
+    kind: crate::sparql::ConstraintFailureKind,
+    message: &str,
+    severity: Severity,
+    class_ctx: Option<ClassMembershipCtx<'_>>,
+) -> Result<()> {
+    let failure = crate::sparql::ConstraintFailure {
+        kind,
+        constraint: db
+            .graph
+            .snapshot
+            .decode_sid(source)
+            .unwrap_or_else(|| source.to_string()),
+        message: message.to_string(),
+        severity: class_ctx
+            .and_then(|c| c.failure_severity)
+            .unwrap_or(severity),
+        graph_id: db.graph.g_id,
+    };
+    if let Some(failures) = class_ctx.and_then(|c| c.failures) {
+        failures.record(failure);
+        Ok(())
+    } else {
+        Err(failure.into_error())
+    }
+}
+
 /// Validate a literal `sh:targetNode` target against a shape.
 ///
 /// A literal has no graph presence: value constraints evaluate against the
 /// literal directly (the value node IS the focus), structural constraints
 /// test the literal's conformance to the nested shapes, and property shapes
-/// see an empty value set (so only `sh:minCount` / `sh:qualifiedMinCount`
-/// can fire).
+/// see an empty value set (set-level requirements such as `sh:minCount`,
+/// `sh:qualifiedMinCount` and `sh:hasValue` can still fire).
 async fn validate_literal_focus<'a>(
     db: DataView<'a>,
     lit: &crate::compile::LiteralTarget,
@@ -942,8 +973,17 @@ async fn validate_literal_focus<'a>(
     class_ctx: Option<ClassMembershipCtx<'a>>,
     active: &'a ActiveShapeChecks,
 ) -> Result<Vec<ValidationResult>> {
-    let mut results = Vec::new();
+    if shape.deactivated {
+        return Ok(Vec::new());
+    }
     let focus = FocusNode::Literal(lit.clone());
+    // Preserve datatype and language in the recursion key: equal lexical
+    // values with different RDF term metadata are different focus nodes.
+    let guard_key = (focus.clone(), shape.id.clone());
+    if !active.lock().insert(guard_key.clone()) {
+        return Ok(Vec::new());
+    }
+    let mut results = Vec::new();
     let values = [lit.value.clone()];
     let datatypes = [lit.datatype.clone()];
     let langs = [lit.lang.clone()];
@@ -963,6 +1003,19 @@ async fn validate_literal_focus<'a>(
             graph_id: None,
         });
     };
+
+    // The SPARQL pre-binding path currently accepts graph nodes only. Never
+    // silently skip these constraints when resolving a literal node shape.
+    for constraint in shape.sparql_constraints.iter().filter(|c| !c.deactivated) {
+        record_literal_failure(
+            db,
+            &constraint.source,
+            crate::sparql::ConstraintFailureKind::Sparql,
+            "sh:sparql does not support a literal focus",
+            shape.severity,
+            class_ctx,
+        )?;
+    }
 
     // Direct value constraints: the value node is the literal itself.
     for constraint in &shape.node_constraints {
@@ -1067,19 +1120,43 @@ async fn validate_literal_focus<'a>(
         }
     }
 
-    // Property shapes: any path over a literal yields no values, so only the
-    // minimum-count constraints can fire.
+    // Forward property paths over a literal have an empty value set. Check
+    // set-level requirements too (notably sh:hasValue), not just minCount.
     for prop_shape in &shape.property_shapes {
+        if !prop_shape.path.is_empty_from_literal() {
+            record_literal_failure(
+                db,
+                &prop_shape.id,
+                crate::sparql::ConstraintFailureKind::UnsupportedLiteralPath,
+                "this sh:path cannot be evaluated from a literal focus",
+                prop_shape.severity,
+                class_ctx,
+            )?;
+            continue;
+        }
+        for constraint in prop_shape
+            .sparql_constraints
+            .iter()
+            .filter(|c| !c.deactivated)
+        {
+            record_literal_failure(
+                db,
+                &constraint.source,
+                crate::sparql::ConstraintFailureKind::Sparql,
+                "sh:sparql does not support a literal focus",
+                prop_shape.severity,
+                class_ctx,
+            )?;
+        }
         for constraint in &prop_shape.constraints {
-            let fired = match constraint {
-                Constraint::MinCount(min) => *min > 0,
+            let violations = match constraint {
                 Constraint::QualifiedValueShape {
                     min_count: Some(min),
                     ..
-                } => *min > 0,
-                _ => continue,
+                } => validate_min_count(&[], *min).into_iter().collect(),
+                _ => validate_constraint(constraint, &[], &[], &[])?,
             };
-            if fired {
+            for violation in violations {
                 results.push(ValidationResult {
                     focus_node: focus.clone(),
                     result_path: prop_shape.path.as_predicate().cloned(),
@@ -1087,11 +1164,8 @@ async fn validate_literal_focus<'a>(
                     source_constraint: Some(prop_shape.id.clone()),
                     constraint_component: constraint.component(),
                     severity: prop_shape.severity,
-                    message: prop_shape
-                        .message
-                        .clone()
-                        .unwrap_or_else(|| "Expected at least 1 value(s) but found 0".to_string()),
-                    value: None,
+                    message: prop_shape.message.clone().unwrap_or(violation.message),
+                    value: violation.value,
                     value_datatype: None,
                     value_lang: None,
                     graph_id: None,
@@ -1100,6 +1174,7 @@ async fn validate_literal_focus<'a>(
         }
     }
 
+    active.lock().remove(&guard_key);
     Ok(results)
 }
 
@@ -1520,16 +1595,20 @@ fn validate_nested_shape<'a>(
 ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Vec<ValidationResult>>> + Send + 'a>>
 {
     Box::pin(async move {
-        // If the NestedShape has no inline constraints, try to find the referenced shape
-        // in all_shapes (for top-level shapes referenced by ID in sh:and/or/xone)
-        if nested.property_constraints.is_empty()
-            && nested.node_constraints.is_empty()
-            && nested.value_constraints.is_empty()
-        {
+        // A path-less nested shape may contain only a partial copy of its
+        // value constraints. Prefer its complete compiled node shape so its
+        // property and logical constraints, deactivation and severity survive.
+        // Path-bearing inline shapes retain their property-shape evaluation.
+        if nested.property_constraints.is_empty() {
             if let Some(ref_shape) = all_shapes.iter().find(|s| s.id == nested.id) {
                 return validate_shape(db, focus_node, ref_shape, all_shapes, class_ctx, active)
                     .await;
             }
+        }
+        if nested.property_constraints.is_empty()
+            && nested.node_constraints.is_empty()
+            && nested.value_constraints.is_empty()
+        {
             // Shape not found and no inline constraints — treat as unresolved.
             // Return a violation to prevent sh:or from being trivially true.
             return Ok(vec![ValidationResult {
@@ -2470,11 +2549,9 @@ async fn validate_property_value_structural_constraint<'a>(
 
 /// Check whether a single property value conforms to a nested shape.
 ///
-/// For nested shapes with `value_constraints` (anonymous shapes like
-/// `[sh:datatype xsd:string]`), validates the constraints directly against
-/// the value and datatype. For IRI/blank-node values (`FlakeValue::Ref`),
-/// delegates to `validate_nested_shape` which can look up the value as a
-/// focus node in the database.
+/// Resolve the complete node shape for graph nodes and literals, preserving
+/// the literal's datatype and language. Value-only anonymous shapes without
+/// a compiled node-shape entry use their inline constraints.
 #[allow(clippy::too_many_arguments)]
 async fn check_value_against_nested_shape<'a>(
     db: DataView<'a>,
@@ -2487,6 +2564,36 @@ async fn check_value_against_nested_shape<'a>(
     class_ctx: Option<ClassMembershipCtx<'a>>,
     active: &'a ActiveShapeChecks,
 ) -> Result<bool> {
+    // IRI and blank-node values need the complete shape, including any
+    // property constraints omitted from the nested value-constraint copy.
+    if let FlakeValue::Ref(sid) = value {
+        let nested_results =
+            validate_nested_shape(db, sid, nested, parent_shape, all_shapes, class_ctx, active)
+                .await?;
+        return Ok(conforms(&nested_results));
+    }
+
+    // Resolve named/anonymous node shapes for literal focuses as well. Their
+    // inline copy can omit logical and property constraints, so evaluating
+    // only that copy can both reject valid literals and accept invalid ones.
+    if nested.property_constraints.is_empty() {
+        if let Some(ref_shape) = all_shapes.iter().find(|s| s.id == nested.id) {
+            let Some(datatype) = datatype else {
+                return Ok(false);
+            };
+            let lit = crate::compile::LiteralTarget {
+                value: value.clone(),
+                datatype: datatype.clone(),
+                lang: lang.map(str::to_string),
+            };
+            let results = Box::pin(validate_literal_focus(
+                db, &lit, ref_shape, all_shapes, class_ctx, active,
+            ))
+            .await?;
+            return Ok(conforms(&results));
+        }
+    }
+
     // If the nested shape has value-level constraints (e.g. sh:datatype without sh:path),
     // check them directly against the value/datatype.
     if !nested.value_constraints.is_empty() {
@@ -2528,14 +2635,6 @@ async fn check_value_against_nested_shape<'a>(
             }
         }
         return Ok(true);
-    }
-
-    // For IRI/blank-node values, evaluate the nested shape against the value as a focus node
-    if let FlakeValue::Ref(sid) = value {
-        let nested_results =
-            validate_nested_shape(db, sid, nested, parent_shape, all_shapes, class_ctx, active)
-                .await?;
-        return Ok(conforms(&nested_results));
     }
 
     // Literal value with no value_constraints — can't evaluate meaningfully.
@@ -3183,7 +3282,7 @@ impl ValidationReport {
 
 /// The node (or literal, for literal `sh:targetNode` targets) a validation
 /// result is about.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum FocusNode {
     /// An IRI or blank node in the graph.
     Node(Sid),

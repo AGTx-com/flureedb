@@ -51,6 +51,21 @@ pub enum PropertyPath {
     Unresolvable(String),
 }
 
+impl PropertyPath {
+    /// Paths whose first step cannot leave a literal. Other paths need a
+    /// literal-aware evaluator (inverse steps and zero-length paths can
+    /// reach values); treating those as empty would silently skip checks.
+    pub(crate) fn is_empty_from_literal(&self) -> bool {
+        match self {
+            Self::Predicate(_) => true,
+            Self::Sequence(steps) => steps.first().is_some_and(Self::is_empty_from_literal),
+            Self::Alternative(paths) => paths.iter().all(Self::is_empty_from_literal),
+            Self::OneOrMore(inner) => inner.is_empty_from_literal(),
+            _ => false,
+        }
+    }
+}
+
 /// A value node reached by a path: `(value, datatype, language tag)`,
 /// mirroring a flake's object, datatype, and metadata language columns.
 pub type PathValue = (FlakeValue, Sid, Option<String>);
