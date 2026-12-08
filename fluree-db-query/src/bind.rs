@@ -177,10 +177,21 @@ impl Operator for BindOperator {
     }
 
     fn set_row_budget(&mut self, budget: usize) {
-        // Categorically sound (BIND is 1:1 row-preserving and order-preserving);
-        // switch-gated for differential hygiene, not soundness. Forwarding lets a
-        // top-of-tree LIMIT budget reach a scan sitting under a BIND (e.g. a
-        // `?s ?p ?o . BIND(... AS ?v)` UNION branch — F17/q029).
+        // Forwarding lets a top-of-tree LIMIT budget reach a scan sitting under
+        // a BIND (e.g. a `?s ?p ?o . BIND(... AS ?v)` UNION branch — F17/q029);
+        // switch-gated for differential hygiene. It is sound only while the BIND
+        // passes every input row through: it binds a variable its input does not
+        // bind and has no inline filter. Over a variable the input binds (the
+        // planner may run its binders first), the clobber check drops each row
+        // whose value differs, and an inline filter drops rows too, so a budget
+        // forwarded past either can stop the input before the rows that survive.
+        if !self.is_new_var || !self.filters.is_empty() {
+            tracing::debug!(
+                budget,
+                "BIND row-budget swallowed (its clobber check or inline filter drops rows)"
+            );
+            return;
+        }
         if crate::r2rml::union_budget_enabled() {
             self.child.set_row_budget(budget);
         }
@@ -455,6 +466,132 @@ mod tests {
         assert!(
             matches!(evaluated.as_slice(), [Binding::Unbound]),
             "{evaluated:?}"
+        );
+    }
+
+    /// A child that records the row budget it receives and, once budgeted,
+    /// emits no more rows than the budget, as a scan under `LIMIT` does.
+    struct BudgetedRows {
+        schema: Arc<[VarId]>,
+        rows: Vec<Binding>,
+        received: Arc<std::sync::Mutex<Option<usize>>>,
+        emitted: bool,
+    }
+
+    #[async_trait]
+    impl Operator for BudgetedRows {
+        fn schema(&self) -> &[VarId] {
+            &self.schema
+        }
+        async fn open(&mut self, _ctx: &ExecutionContext<'_>) -> Result<()> {
+            Ok(())
+        }
+        async fn next_batch(&mut self, _ctx: &ExecutionContext<'_>) -> Result<Option<Batch>> {
+            if self.emitted {
+                return Ok(None);
+            }
+            self.emitted = true;
+            let budget = *self.received.lock().unwrap();
+            let n = budget.map_or(self.rows.len(), |b| b.min(self.rows.len()));
+            Ok(Some(
+                Batch::new(Arc::clone(&self.schema), vec![self.rows[..n].to_vec()]).unwrap(),
+            ))
+        }
+        fn close(&mut self) {}
+        fn set_row_budget(&mut self, budget: usize) {
+            *self.received.lock().unwrap() = Some(budget);
+        }
+    }
+
+    type Received = Arc<std::sync::Mutex<Option<usize>>>;
+
+    fn budgeted(rows: Vec<Binding>) -> (Box<BudgetedRows>, Received) {
+        let received = Arc::new(std::sync::Mutex::new(None));
+        let child = Box::new(BudgetedRows {
+            schema: Arc::from(vec![VarId(0)].into_boxed_slice()),
+            rows,
+            received: Arc::clone(&received),
+            emitted: false,
+        });
+        (child, received)
+    }
+
+    fn node(name: &str) -> fluree_db_core::Sid {
+        fluree_db_core::Sid::new(100, name)
+    }
+
+    #[test]
+    fn row_budget_passes_a_bind_of_a_new_variable() {
+        let (child, received) = budgeted(vec![]);
+        let mut op = BindOperator::new(
+            child,
+            VarId(1),
+            Expression::Const(FlakeValue::Long(1)),
+            vec![],
+        );
+        op.set_row_budget(3);
+        assert_eq!(*received.lock().unwrap(), Some(3));
+    }
+
+    #[test]
+    fn row_budget_stops_at_a_bind_over_a_variable_its_input_binds() {
+        let (child, received) = budgeted(vec![]);
+        let mut op = BindOperator::new(
+            child,
+            VarId(0),
+            Expression::Const(FlakeValue::Ref(node("b"))),
+            vec![],
+        );
+        op.set_row_budget(3);
+        assert_eq!(
+            *received.lock().unwrap(),
+            None,
+            "a BIND over a bound variable drops the rows whose value differs"
+        );
+    }
+
+    #[test]
+    fn row_budget_stops_at_a_bind_with_an_inline_filter() {
+        let (child, received) = budgeted(vec![]);
+        let mut op = BindOperator::new(
+            child,
+            VarId(1),
+            Expression::Const(FlakeValue::Long(1)),
+            vec![Expression::Const(FlakeValue::Boolean(true))],
+        );
+        op.set_row_budget(3);
+        assert_eq!(
+            *received.lock().unwrap(),
+            None,
+            "an inline filter drops rows"
+        );
+    }
+
+    /// `LIMIT 1` over `BIND(ex:b AS ?x)` whose input binds `?x` to `ex:a`,
+    /// then to `ex:b`: the clobber check keeps only the `ex:b` row, so that
+    /// row is the answer. A budget forwarded through the BIND stopped the
+    /// input at `ex:a`, which the BIND then dropped, and the answer was empty.
+    #[tokio::test]
+    async fn limit_one_keeps_the_row_a_bind_over_a_bound_variable_keeps() {
+        let (child, _) = budgeted(vec![Binding::sid(node("a")), Binding::sid(node("b"))]);
+        let bind = BindOperator::new(
+            child,
+            VarId(0),
+            Expression::Const(FlakeValue::Ref(node("b"))),
+            vec![],
+        );
+        let mut limit = crate::limit::LimitOperator::new(Box::new(bind), 1);
+        let snapshot = fluree_db_core::LedgerSnapshot::genesis("test:main");
+        let vars = crate::var_registry::VarRegistry::new();
+        let ctx = ExecutionContext::new(&snapshot, &vars);
+        limit.open(&ctx).await.unwrap();
+        let mut rows = Vec::new();
+        while let Some(batch) = limit.next_batch(&ctx).await.unwrap() {
+            rows.extend(batch.column(VarId(0)).unwrap().to_vec());
+        }
+        assert!(
+            matches!(rows.as_slice(), [Binding::Sid { sid, .. }] if *sid == node("b")),
+            "{rows:?}"
         );
     }
 
