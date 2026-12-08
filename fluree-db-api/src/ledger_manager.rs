@@ -215,15 +215,33 @@ impl Clone for LedgerHandle {
     }
 }
 
-/// Cached resolved ledger config, keyed by the novelty config-write marker
-/// (`Novelty::config_write_t`). The marker advances iff a commit writes the
-/// config graph, so a matching key guarantees the cached config is current —
-/// and a mismatch (including the downward reset after a reindex) forces a
-/// re-resolve rather than a stale read. See `policy_view::resolve_ledger_config_cached`.
+/// Key of the resolved-config cache: the snapshot's index `t`, then the novelty
+/// config-write marker (`Novelty::config_write_t`).
+///
+/// The marker alone is ambiguous. It is `0` whenever the last config write is at
+/// or below the index, so a state loaded after an index install that covers a
+/// config write carries the same marker as a state from before that write. The
+/// index `t` tells them apart.
+pub(crate) type ConfigCacheKey = (i64, i64);
+
+/// The [`ConfigCacheKey`] of a snapshot at index `index_t` with `novelty`.
+pub(crate) fn config_cache_key(
+    index_t: i64,
+    novelty: &fluree_db_novelty::Novelty,
+) -> ConfigCacheKey {
+    (index_t, novelty.config_write_t)
+}
+
+/// Cached resolved ledger config, keyed by [`ConfigCacheKey`]. The marker
+/// advances iff a commit writes the config graph, and the index `t` advances
+/// iff an index installs, so a matching key guarantees the cached config is
+/// current. A mismatch (including the downward marker reset after a reindex)
+/// forces a re-resolve rather than a stale read. See
+/// `policy_view::resolve_ledger_config_cached`.
 #[derive(Default)]
 struct ConfigCacheEntry {
-    /// The `config_write_t` this entry was resolved at; `None` until first populated.
-    key: Option<i64>,
+    /// The key this entry was resolved at; `None` until first populated.
+    key: Option<ConfigCacheKey>,
     /// Resolved config at `key`. `None` (with `key = Some(_)`) memoizes the
     /// "ledger declares no config" result so unconfigured ledgers skip the scan.
     config: Option<Arc<LedgerConfig>>,
@@ -239,7 +257,7 @@ struct ConfigCacheEntry {
 #[cfg(feature = "shacl")]
 async fn warn_if_shapes_unenforced(
     state: &LedgerState,
-) -> Option<(i64, Option<Arc<LedgerConfig>>)> {
+) -> Option<(ConfigCacheKey, Option<Arc<LedgerConfig>>)> {
     let to_t = state.t();
     let overlay: &dyn fluree_db_core::OverlayProvider = &*state.novelty;
     if !crate::config_resolver::may_hold_shapes(&state.snapshot, overlay, to_t) {
@@ -267,7 +285,7 @@ async fn warn_if_shapes_unenforced(
                     diagnostic.message
                 );
             }
-            Some((state.novelty.config_write_t, config))
+            Some((config_cache_key(state.snapshot.t, &state.novelty), config))
         }
         Err(error) => {
             tracing::debug!(
@@ -602,10 +620,13 @@ impl LedgerHandle {
     }
 
     /// Fetch the cached resolved config if it was resolved at `key` (the
-    /// current `Novelty::config_write_t`). Returns `Some(cfg_opt)` on a hit
+    /// current [`ConfigCacheKey`]). Returns `Some(cfg_opt)` on a hit
     /// (`cfg_opt` is `None` when the ledger declares no config), or `None` on a
     /// miss. Cheap: a single shared lock on the config cache, never the state.
-    pub(crate) async fn config_cache_get(&self, key: i64) -> Option<Option<Arc<LedgerConfig>>> {
+    pub(crate) async fn config_cache_get(
+        &self,
+        key: ConfigCacheKey,
+    ) -> Option<Option<Arc<LedgerConfig>>> {
         let entry = self.inner.config_cache.read().await;
         (entry.key == Some(key)).then(|| entry.config.clone())
     }
@@ -613,7 +634,11 @@ impl LedgerHandle {
     /// Store the resolved config under its config-write marker. A later config
     /// write advances the marker, so the next read misses and re-resolves — the
     /// cache is a fail-safe fast path that can never serve stale config.
-    pub(crate) async fn config_cache_put(&self, key: i64, config: Option<Arc<LedgerConfig>>) {
+    pub(crate) async fn config_cache_put(
+        &self,
+        key: ConfigCacheKey,
+        config: Option<Arc<LedgerConfig>>,
+    ) {
         let mut entry = self.inner.config_cache.write().await;
         entry.key = Some(key);
         entry.config = config;
@@ -4096,34 +4121,46 @@ mod tests {
 
         // Empty cache: every marker misses.
         assert!(
-            handle.config_cache_get(0).await.is_none(),
+            handle.config_cache_get((0, 0)).await.is_none(),
             "empty cache misses"
         );
 
         // Store a resolved config at marker 7.
         let cfg = Arc::new(LedgerConfig::default());
-        handle.config_cache_put(7, Some(Arc::clone(&cfg))).await;
+        handle
+            .config_cache_put((0, 7), Some(Arc::clone(&cfg)))
+            .await;
         assert!(
-            matches!(handle.config_cache_get(7).await, Some(Some(_))),
+            matches!(handle.config_cache_get((0, 7)).await, Some(Some(_))),
             "exact marker hits and returns the stored config"
         );
 
         // A config write advances the marker → the old entry no longer matches,
         // so the read misses and the caller re-resolves (never a stale read).
         assert!(
-            handle.config_cache_get(8).await.is_none(),
+            handle.config_cache_get((0, 8)).await.is_none(),
             "advanced marker invalidates the cached config"
         );
 
-        // "No config at this marker" is a genuine hit, not a miss.
-        handle.config_cache_put(9, None).await;
+        // An index install that covers the config write resets the marker to 0.
+        // That state is not the one cached under marker 0 at an older index.
+        handle
+            .config_cache_put((5, 0), Some(Arc::clone(&cfg)))
+            .await;
         assert!(
-            matches!(handle.config_cache_get(9).await, Some(None)),
+            handle.config_cache_get((6, 0)).await.is_none(),
+            "a newer index misses although the marker is the same"
+        );
+
+        // "No config at this marker" is a genuine hit, not a miss.
+        handle.config_cache_put((0, 9), None).await;
+        assert!(
+            matches!(handle.config_cache_get((0, 9)).await, Some(None)),
             "memoized no-config result is a hit"
         );
         // The overwrite dropped the marker-7 entry.
         assert!(
-            handle.config_cache_get(7).await.is_none(),
+            handle.config_cache_get((0, 7)).await.is_none(),
             "put supersedes the prior marker entry"
         );
     }
