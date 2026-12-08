@@ -34,6 +34,7 @@ The records name three kinds of build: the stock v4.2.9 release; the fork's full
 | 24 | Staged validation misses virtual and dependent targets | A list-cell or dependency-only change can escape an existing target constraint. Confirmed on `main` at `f4de6c2`. | Fixed (this change) | Wrong acceptance | [24-shacl-dependent-targets.md](24-shacl-dependent-targets.md) |
 | 25 | SHACL-SPARQL refuses a literal focus | Named literal lookup shapes fail before query execution. Confirmed on `main` at `f4de6c2`. | Fixed (this change) | Unsupported validation feature | [25-literal-shacl-sparql-focus.md](25-literal-shacl-sparql-focus.md) |
 | 26 | Named graph scans disappear inside an implicit default union | A resolved `GRAPH` scope scans no dataset member; valid SHACL reference lookups fail. Confirmed on `6591902`. | Fixed (this change) | Wrong query results and refusals | [26-implicit-union-named-graph-scan.md](26-implicit-union-named-graph-scan.md) |
+| 27 | A row limit passes a BIND that can drop rows | Under a row budget (every policy check since bug 9's fix, or a `LIMIT`), a `BIND` over a variable its input already binds keeps the wrong rows: a policy refuses a reader whose row was not the first one read. | Fixed by `4fc6e9e` | Wrong refusals | [27-bind-forwards-row-budget.md](27-bind-forwards-row-budget.md) |
 
 ## Documented deviations that store wrong data
 
