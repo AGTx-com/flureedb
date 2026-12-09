@@ -1,7 +1,7 @@
 # 28 — A request refused before its body is read can lose its reply, and its connection
 
-Status: not fixed. The server code involved is unchanged from the stock v4.2.9 release (upstream `4b8fa30e`);
-measured on two builds of this fork, of 29 November and 8 December 2026, with the same results.
+Status: fixed in this change. The server code involved is unchanged from the stock v4.2.9 release (upstream
+`4b8fa30e`); measured on two builds of this fork, of 29 November and 8 December 2026, with the same results.
 
 ## What goes wrong
 
@@ -50,15 +50,26 @@ after the response, and warns that a server which closes immediately risks the c
 response, because the client's further data draws a reset that can erase it; it advises closing in stages (stop
 writing, keep reading until the client finishes or a timeout passes).
 
-## Proposed fix
+## Fix
 
-One server-wide layer: when a response is ready and the request body has not been read to its end, read and
-discard the rest of the body before the response is sent, bounded by the configured body limit and a short
-timeout. The client then always receives the reply and the connection stays usable. When the bound is exceeded,
-add `Connection: close` to the response and close in stages. This covers the two refusals above and every other
-response produced before the body is read (parts-extractor rejections, early `400`s).
+`fluree-db-server/src/unread_body.rs`, applied by `routes::build_router` as the outermost layer of the public
+router, wraps every HTTP/1 request body. When the service has produced its response and dropped a body it had not
+read to its end, the rest is read and discarded before the response is returned, so the reply reaches the client
+and the connection stays usable. This covers the two refusals above and every other response produced before the
+body is read (parts-extractor rejections, early `400`s); a body the service reads, or still holds while its
+response streams, is not touched.
 
-## Workaround
+The drain is bounded by the configured body limit and five seconds. Past either, and for an
+`Expect: 100-continue` request whose body was never asked for, the response says `Connection: close` instead, so
+a client never reuses a connection the server is about to close. A client that keeps sending a body larger than
+the limit after the refusal can still meet a reset; that case is unchanged.
+
+Regression tests in `fluree-db-server/tests/early_refusal_reply.rs` (group `grp_http`) run the router on a real
+TCP listener: a refused request whose body arrives after its head leaves the connection usable for the next
+request (it failed before the fix), an `Expect: 100-continue` refusal says it closes without asking for the body,
+and a refused body over the limit says it closes.
+
+## Workaround (before the fix)
 
 A client can send `Expect: 100-continue`, so the body is not sent until the server asks for it, and treat a
 connection that served a `4xx` as unusable. Neither makes a lost reply distinguishable from a lost write.
@@ -75,4 +86,5 @@ reported no reply.
 python3 -I known-issues/28-early-refusal-drops-reply/early_refusal_probe.py <fluree-binary>
 ```
 
-It starts and removes its own in-memory server. On Linux, case A can also show lost replies.
+It starts and removes its own in-memory server. On Linux, case A can also show lost replies. With the fix, case B
+matches the control C: every connection stays open.
