@@ -34,6 +34,7 @@ The records name three kinds of build: the stock v4.2.9 release; the fork's full
 | 24 | Staged validation misses virtual and dependent targets | A list-cell or dependency-only change can escape an existing target constraint. Confirmed on `main` at `f4de6c2`. | Fixed (this change) | Wrong acceptance | [24-shacl-dependent-targets.md](24-shacl-dependent-targets.md) |
 | 25 | SHACL-SPARQL refuses a literal focus | Named literal lookup shapes fail before query execution. Confirmed on `main` at `f4de6c2`. | Fixed (this change) | Unsupported validation feature | [25-literal-shacl-sparql-focus.md](25-literal-shacl-sparql-focus.md) |
 | 26 | Named graph scans disappear inside an implicit default union | A resolved `GRAPH` scope scans no dataset member; valid SHACL reference lookups fail. Confirmed on `6591902`. | Fixed (this change) | Wrong query results and refusals | [26-implicit-union-named-graph-scan.md](26-implicit-union-named-graph-scan.md) |
+| 28 | A request refused before its body is read can lose its reply, and its connection | After an early 401 (bad admin or data token) the server closes the connection without `Connection: close`: a pooled client's next request on it gets no reply, and on Linux a body arriving after the close draws a reset that erases the unread 401. Intermittent; server code unchanged from stock. | Fixed (this change) | Lost replies | [28-early-refusal-drops-reply.md](28-early-refusal-drops-reply.md) |
 
 ## Documented deviations that store wrong data
 
