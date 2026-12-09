@@ -487,6 +487,14 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         router = router.layer(cors_layer());
     }
 
+    // Outermost: a body the service did not read before replying (an early
+    // refusal) is read and discarded, so the reply reaches the client and the
+    // connection stays usable (bug 28).
+    let limit = state.config.body_limit;
+    router = router.layer(middleware::from_fn(move |request, next| {
+        crate::unread_body::drain_unread_body(limit, request, next)
+    }));
+
     router
 }
 

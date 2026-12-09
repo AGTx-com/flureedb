@@ -179,6 +179,8 @@ tokio-util = { version = "0.7", features = ["rt", "io"] }
 
 # Body-length-limit error classification for the request-body cap.
 http-body-util = { workspace = true }
+# Frame and SizeHint for the unread-body drain (bug 28).
+http-body = { workspace = true }
 
 [dev-dependencies]
 criterion = { version = "0.5", features = ["async_tokio"] }
