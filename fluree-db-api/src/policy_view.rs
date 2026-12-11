@@ -661,7 +661,7 @@ pub(crate) async fn resolve_ledger_config_cached(
     // Only cacheable at head (`to_t` == ledger head) with a readable marker.
     let cache_key = novelty.and_then(|nov| {
         let head_t = snapshot.t.max(nov.t);
-        (to_t == head_t).then_some(nov.config_write_t)
+        (to_t == head_t).then(|| crate::ledger_manager::config_cache_key(snapshot.t, nov))
     });
 
     if let Some(key) = cache_key {

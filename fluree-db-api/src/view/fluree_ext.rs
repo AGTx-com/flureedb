@@ -1605,7 +1605,7 @@ mod tests {
             .await
             .expect("cached handle");
         let state = fluree.ledger(configured).await.expect("ledger state");
-        let key = state.novelty.config_write_t;
+        let key = crate::ledger_manager::config_cache_key(state.snapshot.t, &state.novelty);
         assert!(
             handle.config_cache_get(key).await.is_none(),
             "nothing has resolved config yet, so the marker must miss"
@@ -1632,7 +1632,7 @@ mod tests {
             .expect("insert");
         let handle = fluree.ledger_cached(bare).await.expect("cached handle");
         let state = fluree.ledger(bare).await.expect("ledger state");
-        let key = state.novelty.config_write_t;
+        let key = crate::ledger_manager::config_cache_key(state.snapshot.t, &state.novelty);
         assert!(
             handle.config_cache_get(key).await.is_none(),
             "unconfigured: cold"
