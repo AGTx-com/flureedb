@@ -1,0 +1,6 @@
+fluree 4.2.9
+platform: darwin | attempts per case: 200
+A small body, head then body: {'reply: HTTP/1.1 401 Unauthorized': 200}
+A large body, head then body: {'reply: HTTP/1.1 401 Unauthorized': 200, 'body write reset (ConnectionResetError)': 29}
+B reuse, head then body:      {'first: HTTP/1.1 401 Unauthorized; second write failed (BrokenPipeError)': 100}
+C reuse, one write:           {'first: HTTP/1.1 401 Unauthorized; second: HTTP/1.1 401 Unauthorized': 100}

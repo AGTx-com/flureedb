@@ -2,6 +2,8 @@
 mod admin_auth_layering;
 #[path = "cross_ledger_http_integration.rs"]
 mod cross_ledger_http_integration;
+#[path = "early_refusal_reply.rs"]
+mod early_refusal_reply;
 #[path = "encryption_rotation_http.rs"]
 mod encryption_rotation_http;
 #[path = "export_omission_headers.rs"]
