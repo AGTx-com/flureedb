@@ -1,6 +1,8 @@
 #[path = "support/mod.rs"]
 mod support;
 
+#[path = "it_exists_bind_graph.rs"]
+mod it_exists_bind_graph;
 #[path = "it_graph_unbound.rs"]
 mod it_graph_unbound;
 

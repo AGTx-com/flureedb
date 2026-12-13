@@ -3,6 +3,8 @@ mod support;
 
 #[path = "it_bm25_graph_drop.rs"]
 mod it_bm25_graph_drop;
+#[path = "it_class_target_discovery.rs"]
+mod it_class_target_discovery;
 #[path = "it_config_graph.rs"]
 mod it_config_graph;
 #[path = "it_constraints_cross_ledger.rs"]
@@ -45,5 +47,7 @@ mod it_shacl_additional_data;
 mod it_shapes_cross_ledger;
 #[path = "it_shapes_inline.rs"]
 mod it_shapes_inline;
+#[path = "it_shapes_namespace_overlay.rs"]
+mod it_shapes_namespace_overlay;
 #[path = "it_validate_report.rs"]
 mod it_validate_report;
