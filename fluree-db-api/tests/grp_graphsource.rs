@@ -45,5 +45,7 @@ mod it_shacl_additional_data;
 mod it_shapes_cross_ledger;
 #[path = "it_shapes_inline.rs"]
 mod it_shapes_inline;
+#[path = "it_shapes_namespace_overlay.rs"]
+mod it_shapes_namespace_overlay;
 #[path = "it_validate_report.rs"]
 mod it_validate_report;
