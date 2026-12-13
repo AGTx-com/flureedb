@@ -3,6 +3,8 @@ mod support;
 
 #[path = "it_bm25_graph_drop.rs"]
 mod it_bm25_graph_drop;
+#[path = "it_class_target_discovery.rs"]
+mod it_class_target_discovery;
 #[path = "it_config_graph.rs"]
 mod it_config_graph;
 #[path = "it_constraints_cross_ledger.rs"]

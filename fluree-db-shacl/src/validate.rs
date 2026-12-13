@@ -581,7 +581,7 @@ impl ShaclEngine {
         };
         // Class-target focus nodes are constant across the shape loop (same
         // `db`, same hierarchy), so memoize them per class: several shapes
-        // sharing a target class then pay the subclass BFS + instance scans
+        // sharing a target class then pay the hierarchy expansion + instance scans
         // once instead of once each.
         let mut class_focus_memo: HashMap<Sid, Vec<Sid>> = HashMap::new();
         for shape in self.cache.all_shapes() {
@@ -805,35 +805,15 @@ async fn get_focus_nodes(
                     continue;
                 }
 
-                // Build list of classes to query: target class + all subclasses.
-                // The indexed hierarchy misses novelty-added subclass relations,
-                // so a live rdfs:subClassOf descendant walk unions them in
-                // (mirrors the live walk sh:class membership already does).
+                // Match validate_node / ShaclCache::new: target applicability
+                // uses only the engine's hierarchy. API callers supply the
+                // committed default-graph hierarchy, including novelty. A live
+                // walk here would also entail from the data graph or from
+                // schema staged in this transaction. Listed vocabulary graphs
+                // extend sh:class membership, not class-target applicability.
                 let mut classes_to_query = vec![class.clone()];
                 if let Some(h) = hierarchy {
                     classes_to_query.extend(h.subclasses_of(class).iter().cloned());
-                }
-                let sub_class_of = Sid::new(fluree_vocab::namespaces::RDFS, "subClassOf");
-                let mut queue: std::collections::VecDeque<Sid> =
-                    classes_to_query.iter().cloned().collect();
-                let mut visited: HashSet<Sid> = classes_to_query.iter().cloned().collect();
-                while let Some(cls) = queue.pop_front() {
-                    let sub_flakes = db
-                        .range(
-                            IndexType::Opst,
-                            RangeTest::Eq,
-                            RangeMatch::predicate_object(
-                                sub_class_of.clone(),
-                                FlakeValue::Ref(cls),
-                            ),
-                        )
-                        .await?;
-                    for flake in &sub_flakes {
-                        if visited.insert(flake.s.clone()) {
-                            classes_to_query.push(flake.s.clone());
-                            queue.push_back(flake.s.clone());
-                        }
-                    }
                 }
 
                 // Find all instances of each class
