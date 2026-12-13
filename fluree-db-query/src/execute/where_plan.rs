@@ -493,6 +493,10 @@ pub(crate) enum ExistsFallbackReason {
     /// is also strictly more work than per-row seeding, which resolves the one
     /// named graph the row's `?g` addresses (issue #1443).
     GraphVarCorrelated,
+    /// A computation reads an outer variable before the inner guarantees a
+    /// binding for it. Producing that variable later cannot make a standalone
+    /// build equivalent to evaluation seeded with the current row.
+    ComputationNeedsOuterInput,
 }
 
 /// True when any pattern (recursing through pattern containers) is a
@@ -542,6 +546,61 @@ fn has_outer_correlated_graph_var(patterns: &[Pattern], outer: &HashSet<VarId>) 
     })
 }
 
+/// Whether an inner computation needs a binding supplied by the outer row.
+///
+/// Looking only at the whole body's produced vars misses e.g. BIND(f(?w) AS
+/// ?g) GRAPH ?g { ?u :memberOf ?w }: the graph produces ?w too late for BIND.
+/// Track guaranteed earlier bindings, not MAY-bind vars from OPTIONAL/UNION.
+/// This is independent of the function used or where its result is consumed.
+fn computation_needs_outer_input(patterns: &[Pattern], outer: &HashSet<VarId>) -> bool {
+    fn expr_embeds(expr: &Expression, needed: &HashSet<VarId>) -> bool {
+        let mut found = false;
+        expr.for_each_embedded_patterns(&mut |ps| {
+            found |= computation_needs_outer_input(ps, needed);
+        });
+        found
+    }
+
+    let mut needed = outer.clone();
+    for pattern in patterns {
+        if needed.is_empty() {
+            return false;
+        }
+        let depends = match pattern {
+            Pattern::Bind { expr, .. } | Pattern::Unwind { list: expr, .. } => {
+                // EXISTS/comprehensions embedded in a value expression also
+                // consume correlation inputs when computing that value.
+                expr.referenced_vars().iter().any(|v| needed.contains(v))
+            }
+            Pattern::Filter(expr) => expr_embeds(expr, &needed),
+            Pattern::Graph { patterns, .. }
+            | Pattern::DefaultGraphSource { patterns }
+            | Pattern::Optional(patterns)
+            | Pattern::Exists(patterns)
+            | Pattern::NotExists(patterns) => computation_needs_outer_input(patterns, &needed),
+            Pattern::Union(branches) => branches
+                .iter()
+                .any(|branch| computation_needs_outer_input(branch, &needed)),
+            Pattern::Service(sp) => computation_needs_outer_input(&sp.patterns, &needed),
+            Pattern::Subquery(sq) if !sq.uncorrelated => {
+                computation_needs_outer_input(&sq.patterns, &needed)
+            }
+            Pattern::EdgeAnnotation { body, .. } | Pattern::AnnotationTarget { body, .. } => {
+                computation_needs_outer_input(body, &needed)
+            }
+            // MINUS and independent sub-SELECTs do not import the outer row.
+            _ => false,
+        };
+        if depends {
+            return true;
+        }
+        for var in must_bind_vars(pattern, BindTargets::MayBeUnbound) {
+            needed.remove(&var);
+        }
+    }
+    false
+}
+
 /// Pure decision: pick an [`ExistsStrategy`] from the outer schema and the
 /// inner patterns. No side effects, no I/O — unit-testable in isolation.
 pub(crate) fn choose_exists_strategy(
@@ -585,6 +644,10 @@ pub(crate) fn choose_exists_strategy(
         // encoded representation (see `ExistsFallbackReason::GraphVarCorrelated`).
         ExistsStrategy::Exists {
             reason: ExistsFallbackReason::GraphVarCorrelated,
+        }
+    } else if computation_needs_outer_input(inner_patterns, &outer_set) {
+        ExistsStrategy::Exists {
+            reason: ExistsFallbackReason::ComputationNeedsOuterInput,
         }
     } else {
         ExistsStrategy::Semijoin { key_vars }
@@ -7221,6 +7284,203 @@ mod tests {
             ExistsStrategy::Semijoin {
                 key_vars: vec![a, b],
             },
+        );
+    }
+
+    fn computed_graph_patterns() -> Vec<Pattern> {
+        vec![
+            Pattern::Bind {
+                var: VarId(2),
+                expr: Expression::call(crate::ir::Function::Iri, vec![Expression::Var(VarId(1))]),
+            },
+            Pattern::Graph {
+                name: crate::ir::GraphName::Var(VarId(2)),
+                patterns: vec![Pattern::Triple(make_pattern(
+                    VarId(0),
+                    "memberOf",
+                    VarId(1),
+                ))],
+            },
+        ]
+    }
+
+    #[test]
+    fn choose_exists_strategy_computed_graph_needs_outer_input() {
+        assert!(matches!(
+            choose_exists_strategy(&[VarId(0), VarId(1)], &computed_graph_patterns()),
+            ExistsStrategy::Exists { .. }
+        ));
+    }
+
+    #[test]
+    fn choose_exists_strategy_computed_graph_in_nested_groups() {
+        let inner = computed_graph_patterns();
+        let containers = [
+            Pattern::Union(vec![inner.clone()]),
+            Pattern::Optional(inner.clone()),
+            Pattern::Graph {
+                name: crate::ir::GraphName::Iri(Arc::from("http://example.org/graph")),
+                patterns: inner.clone(),
+            },
+            Pattern::Filter(Expression::Exists {
+                patterns: inner,
+                negated: false,
+            }),
+        ];
+        for container in containers {
+            // Make the key set nonempty even for the expression wrapper.
+            let patterns = [
+                container,
+                Pattern::Triple(make_pattern(VarId(0), "p", VarId(1))),
+            ];
+            assert!(
+                matches!(
+                    choose_exists_strategy(&[VarId(0), VarId(1)], &patterns),
+                    ExistsStrategy::Exists { .. }
+                ),
+                "{patterns:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn choose_exists_strategy_computation_before_key_producer_needs_seeding() {
+        // The dependency is not specific to GRAPH or to any IRI function.
+        let inner = [
+            Pattern::Bind {
+                var: VarId(2),
+                expr: Expression::Var(VarId(1)),
+            },
+            Pattern::Triple(make_pattern(VarId(0), "p", VarId(1))),
+            Pattern::Filter(Expression::call(
+                Function::Eq,
+                vec![Expression::Var(VarId(1)), Expression::Var(VarId(2))],
+            )),
+        ];
+        assert!(matches!(
+            choose_exists_strategy(&[VarId(0), VarId(1)], &inner),
+            ExistsStrategy::Exists { .. }
+        ));
+    }
+
+    #[test]
+    fn choose_exists_strategy_optional_producer_does_not_supply_bind_input() {
+        let mut inner = vec![Pattern::Optional(vec![Pattern::Triple(make_pattern(
+            VarId(0),
+            "p",
+            VarId(1),
+        ))])];
+        inner.extend(computed_graph_patterns());
+        assert!(matches!(
+            choose_exists_strategy(&[VarId(0), VarId(1)], &inner),
+            ExistsStrategy::Exists { .. }
+        ));
+    }
+
+    #[test]
+    fn choose_exists_strategy_expression_exists_is_a_computation_input() {
+        let mut inner = computed_graph_patterns();
+        inner[0] = Pattern::Bind {
+            var: VarId(2),
+            expr: Expression::Exists {
+                patterns: vec![Pattern::Triple(make_pattern(VarId(0), "p", VarId(1)))],
+                negated: false,
+            },
+        };
+        assert!(matches!(
+            choose_exists_strategy(&[VarId(0), VarId(1)], &inner),
+            ExistsStrategy::Exists { .. }
+        ));
+    }
+
+    #[test]
+    fn choose_exists_strategy_unwind_needs_outer_input() {
+        let mut inner = computed_graph_patterns();
+        inner[0] = Pattern::Unwind {
+            var: VarId(2),
+            list: Expression::Var(VarId(1)),
+        };
+        assert!(matches!(
+            choose_exists_strategy(&[VarId(0), VarId(1)], &inner),
+            ExistsStrategy::Exists { .. }
+        ));
+    }
+
+    #[test]
+    fn choose_exists_strategy_union_must_supply_input_in_every_branch() {
+        for supplies_both in [false, true] {
+            let mut inner = vec![Pattern::Union(vec![
+                vec![Pattern::Triple(make_pattern(VarId(0), "p", VarId(1)))],
+                vec![Pattern::Triple(make_pattern(
+                    VarId(0),
+                    "q",
+                    if supplies_both { VarId(1) } else { VarId(3) },
+                ))],
+            ])];
+            inner.extend(computed_graph_patterns());
+            let strategy = choose_exists_strategy(&[VarId(0), VarId(1)], &inner);
+            assert_eq!(
+                matches!(strategy, ExistsStrategy::Semijoin { .. }),
+                supplies_both
+            );
+        }
+    }
+
+    #[test]
+    fn choose_exists_strategy_independent_scopes_keep_semijoin() {
+        let mut sq =
+            crate::ir::SubqueryPattern::new(vec![VarId(0), VarId(1)], computed_graph_patterns());
+        sq.uncorrelated = true;
+        for container in [
+            Pattern::Minus(computed_graph_patterns()),
+            Pattern::Subquery(sq),
+        ] {
+            let inner = [
+                container,
+                Pattern::Triple(make_pattern(VarId(0), "p", VarId(1))),
+            ];
+            assert_eq!(
+                choose_exists_strategy(&[VarId(0), VarId(1)], &inner),
+                ExistsStrategy::Semijoin {
+                    key_vars: vec![VarId(0), VarId(1)]
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn choose_exists_strategy_computed_graph_with_earlier_input_keeps_semijoin() {
+        let mut inner = vec![Pattern::Triple(make_pattern(
+            VarId(0),
+            "workspace",
+            VarId(1),
+        ))];
+        inner.extend(computed_graph_patterns());
+        assert_eq!(
+            choose_exists_strategy(&[VarId(0), VarId(1)], &inner),
+            ExistsStrategy::Semijoin {
+                key_vars: vec![VarId(0), VarId(1)]
+            }
+        );
+    }
+
+    #[test]
+    fn choose_exists_strategy_constant_graph_bind_keeps_semijoin() {
+        let mut inner = computed_graph_patterns();
+        inner[0] = Pattern::Bind {
+            var: VarId(2),
+            expr: Expression::call(
+                crate::ir::Function::Iri,
+                vec![Expression::Const(fluree_db_core::FlakeValue::String(
+                    "http://example.org/graph".into(),
+                ))],
+            ),
+        };
+        assert_eq!(
+            choose_exists_strategy(&[VarId(0), VarId(1)], &inner),
+            ExistsStrategy::Semijoin {
+                key_vars: vec![VarId(0), VarId(1)]
+            }
         );
     }
 
