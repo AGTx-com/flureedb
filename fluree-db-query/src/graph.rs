@@ -619,8 +619,8 @@ impl GraphOperator {
                 }
                 None => batch,
             };
-            // Only the columns this scope binds leave through the crossing; the
-            // parent columns keep the outer graph's handles.
+            // Bindings supplied by this scope leave through the crossing;
+            // existing bound parent values keep the outer graph's handles.
             let crossing = &st.crossing;
             let out = match &st.parent_row {
                 // Batched: the inner output already carries the parent columns
@@ -676,8 +676,15 @@ impl GraphOperator {
                         .enumerate()
                         .map(|(i, var)| {
                             Ok(if i < parent_len {
-                                // Copy the parent binding into every row.
-                                vec![parent_row[i].clone(); kept.len()]
+                                // An unbound parent is compatible with a value
+                                // supplied by the inner solution. Poisoned is
+                                // not a wildcard and must remain poisoned.
+                                match (&parent_row[i], batch.column(*var)) {
+                                    (Binding::Unbound, Some(col)) => {
+                                        crossing.leave_column(col, Some(&kept))?
+                                    }
+                                    (parent, _) => vec![parent.clone(); kept.len()],
+                                }
                             } else if st.bind_graph_var == Some(*var) {
                                 // Bind ?g to the graph name as an IRI term (SPARQL
                                 // requires an IRI, not a string literal). The inner
@@ -990,6 +997,63 @@ mod tests {
         }
 
         fn close(&mut self) {}
+    }
+
+    /// The stream boundary merges each solution, including columns already in
+    /// the parent schema. Only Unbound is fillable; Poisoned is not a wildcard.
+    #[tokio::test]
+    async fn streamed_graph_fills_only_unbound_parent_columns() {
+        let snapshot = LedgerSnapshot::genesis("graph-merge:main");
+        let vars = VarRegistry::new();
+        let ctx = ExecutionContext::new(&snapshot, &vars);
+        let schema: Arc<[VarId]> = Arc::from(vec![VarId(0), VarId(1), VarId(2), VarId(3)]);
+        let bound = Binding::iri("http://example.org/bound");
+        let first = Binding::iri("http://example.org/first");
+        let second = Binding::iri("http://example.org/second");
+        let inner_batch = Batch::new(
+            Arc::from(vec![VarId(0), VarId(1), VarId(2)]),
+            vec![
+                vec![first.clone(), second.clone()],
+                vec![first.clone(), second.clone()],
+                vec![bound.clone(), bound.clone()],
+            ],
+        )
+        .unwrap();
+        let mut inner = BatchSeedOperator::from_batch(inner_batch);
+        inner.open(&ctx).await.unwrap();
+        let mut op = GraphOperator::new(
+            Box::new(TestChildOperator { schema }),
+            GraphName::Iri(Arc::from("http://example.org/graph")),
+            vec![],
+            PlanningContext::current(),
+        );
+        op.stream = Some(InnerStream {
+            inner: Box::new(inner),
+            graph_iri: Arc::from("http://example.org/graph"),
+            stamp_ledger_id: None,
+            arm_scan_provenance: false,
+            parent_row: Some(vec![
+                Binding::Unbound,
+                Binding::Poisoned,
+                bound.clone(),
+                Binding::Unbound,
+            ]),
+            bind_graph_var: None,
+            crossing: crate::object_binding::ScopeCrossing::between(&ctx, &ctx),
+            charged: 0,
+        });
+        let batch = op.next_streamed(&ctx).await.unwrap().unwrap();
+        assert_eq!(batch.column(VarId(0)).unwrap(), &[first, second]);
+        assert_eq!(
+            batch.column(VarId(1)).unwrap(),
+            &[Binding::Poisoned, Binding::Poisoned]
+        );
+        assert_eq!(batch.column(VarId(2)).unwrap(), &[bound.clone(), bound]);
+        assert_eq!(
+            batch.column(VarId(3)).unwrap(),
+            &[Binding::Unbound, Binding::Unbound]
+        );
+        assert!(op.next_streamed(&ctx).await.unwrap().is_none());
     }
 
     #[test]
