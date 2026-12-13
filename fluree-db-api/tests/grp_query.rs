@@ -1,6 +1,9 @@
 #[path = "support/mod.rs"]
 mod support;
 
+#[path = "it_exists_bind_graph.rs"]
+mod it_exists_bind_graph;
+
 #[path = "it_arena_literal_keys.rs"]
 mod it_arena_literal_keys;
 #[path = "it_bounded_overlay_translation.rs"]
