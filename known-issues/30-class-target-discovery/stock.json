@@ -1,0 +1,12 @@
+{
+  "write": {
+    "exit": 0,
+    "stdout": "Committed t=2, 4 flakes",
+    "stderr": "warning: novelty is 3KB (2 commits ahead of index); run `fluree index` to rebuild"
+  },
+  "validate": {
+    "exit": 1,
+    "stdout": "{\n  \"@context\": {\n    \"sh\": \"http://www.w3.org/ns/shacl#\",\n    \"f\": \"https://ns.flur.ee/db#\"\n  },\n  \"@type\": \"sh:ValidationReport\",\n  \"sh:conforms\": false,\n  \"f:t\": 2,\n  \"sh:result\": [\n    {\n      \"@type\": \"sh:ValidationResult\",\n      \"sh:focusNode\": {\n        \"@id\": \"http://example.org/unrelated\"\n      },\n      \"sh:resultPath\": {\n        \"@id\": \"http://example.org/name\"\n      },\n      \"sh:resultSeverity\": {\n        \"@id\": \"sh:Violation\"\n      },\n      \"sh:sourceShape\": {\n        \"@id\": \"_:fdb-18f0e1e255fa6a68-0--b1\"\n      },\n      \"sh:sourceConstraintComponent\": {\n        \"@id\": \"sh:MinCountConstraintComponent\"\n      },\n      \"sh:resultMessage\": \"Expected at least 1 value(s) but found 0\"\n    }\n  ]\n}",
+    "stderr": ""
+  }
+}
