@@ -463,10 +463,17 @@ Specifics:
   ns_registry sees the IRIs the transaction is introducing
   (e.g., `ex:Person` declared by the same tx the shape is
   validating), which the pre-stage snapshot doesn't.
-- IRIs the staged registry has never seen are dropped silently —
-  M-only IRIs can't apply to data D doesn't have, and
-  allocating a fresh namespace code for an M-only term would
-  introduce namespace churn into D for no benefit.
+- Every shape triple is retained in a **validation-local overlay**.
+  IRIs absent from D's staged registry use full-IRI terms in that overlay;
+  validation does not allocate persistent namespaces on D. Shape node IRIs,
+  paths, classes, allowed values and datatypes can therefore live only on M.
+  An absent path still violates `sh:minCount`; an unseen class or allowed
+  value does not match unrelated data. `sh:class` can also consult value-set
+  facts in M's shapes graph.
+- A valid cross-ledger source needs no `configDiagnostics` warning for
+  unregistered namespaces: those shapes enforce normally. Translation or
+  compilation failures fail validation rather than silently removing shapes.
+  Ledger-info diagnostics describe configuration problems, not validation results.
 - Inline `opts.shapes` layers **additively** on top of the
   cross-ledger source: both shape sets enforce. See
   [Cookbook: SHACL validation — Inline shapes per
@@ -489,13 +496,15 @@ Specifics:
   closure are all projected. At write time the query lowers
   against D's *staged* namespace registry, so a constraint
   matches data from the very transaction that first introduces
-  its namespace; a constraint over vocabulary D has never seen
-  anywhere is silently inert (no rows, never an error).
+  its namespace. An unknown IRI matches no data, but the query still runs:
+  a positive pattern may yield no rows, while `FILTER NOT EXISTS` can report
+  a missing required property.
 - **Steady-state cost is one nameservice lookup.** The wire is
   cached per `(model, graph, head)` and the *compiled*
   shapes (including parsed `sh:sparql` queries) are reused
-  across transactions while M's head and D's shape-affecting
-  epochs are unchanged. A commit on M invalidates both on the
+  across transactions while M's head, D's namespace table and D's
+  shape-affecting epochs are unchanged. Transactions introducing namespaces
+  compile against their staged registry without reusing a cached compile. A commit on M invalidates both on the
   next transaction — governance updates propagate immediately.
 
 ### Installing a shape is equivalent to root read

@@ -322,13 +322,14 @@ impl SchemaArtifactWire {
 /// snapshot. The staging registry contains IRIs that the in-flight
 /// transaction is introducing (e.g., `ex:User` declared by the
 /// tx being validated); the pre-stage snapshot does not.
-/// Translating against the wrong context drops everything and the
-/// shape silently doesn't apply.
+/// Translating against the wrong context would encode newly staged data
+/// terms differently from the shapes that constrain them.
 ///
-/// IRIs the staged registry hasn't seen are dropped silently —
-/// the shape couldn't apply to data D doesn't have anyway, and
-/// allocating a fresh namespace code for an M-only IRI would
-/// introduce namespace churn into D for no benefit.
+/// Unregistered IRIs retain their full spelling in the validation-local
+/// bundle, using the query encoder's EMPTY namespace (or OVERFLOW when the
+/// registry is full). No shape triple is dropped and no namespace is
+/// allocated on D. Missing paths therefore still violate `sh:minCount`,
+/// and model-only shape nodes, classes, values and datatypes remain usable.
 #[derive(Debug, Clone)]
 pub struct ShapesArtifactWire {
     /// Provenance for diagnostics and cache key derivation.
@@ -347,9 +348,8 @@ impl ShapesArtifactWire {
     /// `staged_ns` is the `NamespaceRegistry` that the staging
     /// pipeline carries — it has D's snapshot namespaces *plus*
     /// any IRIs the in-flight transaction has registered. Encoding
-    /// is lookup-only (`NamespaceRegistry::lookup_sid_for_iri`);
-    /// unknown IRIs drop their triples rather than allocating
-    /// fresh codes in D.
+    /// uses the same lookup-only, full-IRI fallback as query lowering.
+    /// Unknown IRIs live only in this bundle; D's registry is untouched.
     ///
     /// Literal object values reconstruct via the same datatype
     /// dispatch the schema translator uses — xsd:integer → Long,
@@ -363,20 +363,25 @@ impl ShapesArtifactWire {
     > {
         use fluree_db_core::flake::Flake;
         use fluree_db_core::Sid;
+        use fluree_db_query::parse::IriEncoder;
+
+        // NamespaceRegistry's encoder is total. Keep a fail-closed boundary
+        // if that contract ever changes, naming both the shape and the IRI.
+        let encode = |shape: &str, iri: &str| {
+            staged_ns.encode_iri(iri).ok_or_else(|| {
+                fluree_db_query::error::QueryError::Internal(format!(
+                    "cross-ledger shape {shape}: cannot encode unregistered IRI {iri}"
+                ))
+            })
+        };
 
         let mut collected: Vec<Flake> = Vec::with_capacity(self.triples.len());
         for t in &self.triples {
-            let (Some(s_sid), Some(p_sid)) = (
-                staged_ns.lookup_sid_for_iri(&t.s),
-                staged_ns.lookup_sid_for_iri(&t.p),
-            ) else {
-                continue;
-            };
+            let s_sid = encode(&t.s, &t.s)?;
+            let p_sid = encode(&t.s, &t.p)?;
             let (o_value, dt_sid, meta) = match &t.o {
                 WireObject::Ref(o_iri) => {
-                    let Some(o_sid) = staged_ns.lookup_sid_for_iri(o_iri) else {
-                        continue;
-                    };
+                    let o_sid = encode(&t.s, o_iri)?;
                     (
                         fluree_db_core::FlakeValue::Ref(o_sid),
                         Sid::new(fluree_vocab::namespaces::JSON_LD, "id"),
@@ -403,22 +408,9 @@ impl ShapesArtifactWire {
                             Some(fluree_db_core::flake::FlakeMeta::with_lang(tag.as_str())),
                         )
                     } else {
-                        // Fail-closed on unknown datatype IRI. The
-                        // legacy fallback (re-type to xsd:string)
-                        // silently changed the shape's
-                        // `sh:datatype` semantics on D; the
-                        // legacy literal-parse fallback did the
-                        // same when "100"^^xsd:integer failed to
-                        // parse. Either is a real fidelity loss
-                        // — surface as TranslationFailed instead.
-                        let Some(dt_sid) = staged_ns.lookup_sid_for_iri(datatype) else {
-                            return Err(fluree_db_query::error::QueryError::Internal(format!(
-                                "cross-ledger shape literal datatype {datatype} \
-                                     is not registered on the data ledger; \
-                                     register the datatype IRI on D before \
-                                     referencing it from M's shapes"
-                            )));
-                        };
+                        // Preserve custom datatype identity even when its namespace
+                        // is absent from D; malformed lexical forms still fail closed.
+                        let dt_sid = encode(&t.s, datatype)?;
                         let parsed = literal_to_flake_value(value, datatype)
                             .map_err(fluree_db_query::error::QueryError::Internal)?;
                         (parsed, dt_sid, None)
@@ -463,9 +455,9 @@ impl ShapesArtifactWire {
 ///
 /// **Non-XSD datatypes deliberately fall through to
 /// `FlakeValue::String(value)`.** The translator's outer
-/// `translate_to_schema_bundle_flakes` has already validated that
-/// the datatype IRI is registered on D, so this is the
-/// application-defined custom-datatype case: Fluree has no
+/// `translate_to_schema_bundle_flakes` preserves the datatype IRI in
+/// the validation-local bundle. For an application-defined datatype,
+/// Fluree has no
 /// `FlakeValue` variant for it, and the same-ledger import path
 /// stores the same lexical form as a `String` under the same
 /// datatype Sid. Cross-ledger must produce an identical flake
