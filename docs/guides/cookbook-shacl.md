@@ -473,10 +473,13 @@ they would commit.
 (cross-ledger `f:shapesSource`) — the query text and its prefix declarations
 travel with the shapes. At write time the query lowers against the *staged*
 namespace registry, so a constraint matches data from the very transaction
-that first introduces its namespace. A constraint over vocabulary the data
-ledger has never seen anywhere is silently inert — it lowers to terms that
-match no data and yields no rows, never an error — so shapes can ship rules
-for classes and predicates the data doesn't use yet.
+that first introduces its namespace. IRIs the data ledger has never seen
+match no data; the constraint query still executes. A positive pattern on
+an absent property yields no rows, while `FILTER NOT EXISTS` can detect
+that property's absence and report a violation. Pulled shape triples are
+retained in a validation-local overlay even when their shape nodes, paths
+or values use namespaces absent from the data ledger. Validation does not
+register those namespaces persistently.
 
 ## RDFS entailment in enforcement
 

@@ -1205,10 +1205,13 @@ enum CachedShapeSource {
 /// `f:schemaSource` bypass the cache (per-txn), and a cross-ledger entry is
 /// only written/read when the transaction introduced no namespaces (the wire
 /// compiles against the staged registry, so a namespace delta can change
-/// which of M's shapes translate).
+/// how M's IRIs encode). The namespace table must also remain unchanged
+/// across committed transactions: registering a formerly model-only prefix
+/// changes its full-IRI fallback into a registered Sid.
 #[cfg(feature = "shacl")]
 struct CachedShaclCompile {
     snapshot_t: i64,
+    namespaces: std::sync::Arc<HashMap<u16, String>>,
     shacl_epoch: u64,
     schema_epoch: u64,
     source: CachedShapeSource,
@@ -1229,6 +1232,7 @@ fn probe_shacl_compile_cache(
         .downcast::<CachedShaclCompile>()
         .ok()?;
     (entry.snapshot_t == base.snapshot.t
+        && std::sync::Arc::ptr_eq(&entry.namespaces, &base.snapshot.shared_namespaces())
         && entry.shacl_epoch == base.novelty.shacl_epoch
         && entry.schema_epoch == base.novelty.schema_epoch
         && entry.source == *source)
@@ -1576,16 +1580,14 @@ pub(crate) async fn apply_shacl_policy_to_staged_view(
                     // `NamespaceRegistry` (D's snapshot namespaces PLUS any IRIs
                     // the in-flight transaction registered), so IRIs the
                     // transaction introduces (e.g. the very `ex:Person` instance
-                    // being validated) are encodable. M-only IRIs that D has
-                    // never seen drop their triples — the shape can't apply to
-                    // data D doesn't have. The wire is the authoritative shape
-                    // source; the same-ledger `f:shapesSource` resolution is
-                    // skipped.
+                    // being validated) use the same Sids as the data. M-only
+                    // IRIs retain their full spelling in the validation-local
+                    // bundle without allocating namespaces on D. The wire is
+                    // authoritative; same-ledger source resolution is skipped.
                     membership_g_ids = vec![0];
                     // Reuse is only sound when this transaction introduced no
                     // namespaces: the wire compiles against the staged registry,
-                    // and a namespace delta can change which of M's shapes
-                    // translate.
+                    // and a namespace delta changes how M's IRIs encode.
                     let no_new_namespaces =
                         ctx.uncommitted_namespaces.is_some_and(HashMap::is_empty);
                     if no_new_namespaces && cross_ledger_schema.is_none() {
@@ -1663,6 +1665,7 @@ pub(crate) async fn apply_shacl_policy_to_staged_view(
                         *base.shacl_compile_cache.write() =
                             Some(std::sync::Arc::new(CachedShaclCompile {
                                 snapshot_t: base.snapshot.t,
+                                namespaces: base.snapshot.shared_namespaces(),
                                 shacl_epoch: base.novelty.shacl_epoch,
                                 schema_epoch: base.novelty.schema_epoch,
                                 source,

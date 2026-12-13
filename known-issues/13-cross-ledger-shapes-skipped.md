@@ -1,10 +1,10 @@
 # 13. Shapes taken from another ledger are skipped until the data ledger has registered their IRIs
 
-Found on 26 November 2026 while checking a design in which many data ledgers take their SHACL shapes from one shared ledger. Confirmed the same day on the stock v4.2.9 release (`3b8d19e649a6`) and on the fork's full-patch build, with identical results. **Not fixed.** Not reported to Fluree.
+Found on 26 November 2026 while checking a design in which many data ledgers take their SHACL shapes from one shared ledger. Confirmed the same day on the stock v4.2.9 release (`3b8d19e649a6`) and on the fork's full-patch build, with identical results. **Fixed by `6a06f34`.** Not reported to Fluree.
 
 **Severity:** validation silently off. A ledger that takes its SHACL shapes from another ledger accepts data the shapes forbid, with no error or warning, until its own namespace registry happens to contain the shapes' IRIs.
 
-**Cause in brief.** Before validating, Fluree translates the shapes it pulls from the model ledger into the data ledger's terms, and drops every shape triple whose subject, predicate or object IRI the data ledger has not registered. A shape's own node IRIs (`urn:shape:Order`, a named property shape) exist only in the model ledger, so on a ledger that has never used their namespaces every triple of the shape is dropped and the shape does not apply.
+**Cause in brief (before the fix).** Before validating, Fluree translated the shapes it pulls from the model ledger into the data ledger's terms, and dropped every shape triple whose subject, predicate or object IRI the data ledger has not registered. A shape's own node IRIs (`urn:shape:Order`, a named property shape) exist only in the model ledger, so on a ledger that has never used their namespaces every triple of the shape is dropped and the shape does not apply.
 
 ## What goes wrong
 
@@ -36,9 +36,9 @@ An order with no product, and one naming `urn:x:unobtainium`, should both be rej
 
 So the check is by namespace: `urn:shape:Unrelated` registers `urn:shape:` but not `urn:shape:Order:`, the namespace of the named property shape. Blank-node property shapes survive once the node shape's namespace is known. Once the IRIs are registered, the cross-ledger value set works: `sh:class` sees the products declared in the model ledger's shapes graph.
 
-**Not run:** JSON-LD spellings; `sh:sparql` constraints; a model ledger that changes after the data ledger first validated; whether the ledger-info diagnostics report anything.
+**Original probe limitations:** JSON-LD spellings, `sh:sparql` constraints and model updates were not run in the original Python probe. The Rust regressions below now cover them, as well as namespace preservation and ledger-info diagnostics.
 
-## Cause
+## Cause before the fix
 
 `ShapesArtifactWire::translate_to_schema_bundle_flakes` (`fluree-db-api/src/cross_ledger/types.rs`) encodes each wire triple with `NamespaceRegistry::lookup_sid_for_iri`, lookup only, and `continue`s past any triple whose subject, predicate or IRI object is not registered on the data ledger. Its doc comment gives the reason: an IRI the data ledger has never seen "couldn't apply to data D doesn't have anyway", and allocating codes for model-only IRIs would churn D's namespaces. That holds for target classes and values. It does not hold for the shape's own node IRIs, which are model-only by design, so dropping their triples removes the shape. `docs/security/cross-ledger-policy.md` documents the silent drop but not this consequence.
 
@@ -48,17 +48,40 @@ So the check is by namespace: `urn:shape:Unrelated` registers `urn:shape:` but n
 - **Fluree's own docs.** `docs/security/cross-ledger-policy.md` says M's shapes are compiled against D and accept or reject D's transactions accordingly. It also says IRIs D has never seen are dropped silently, because "the shape couldn't apply to data D doesn't have". That reasoning holds for target classes and values. It fails for the shape's own node IRIs, and for a `sh:path` D has never used, where `sh:minCount` is exactly the case that must fire.
 - **No warning.** Ledger info reports `configDiagnostics` for other config states that don't do what they appear to, such as shapes that no config enables. In the fresh cross-ledger case, ledger info carries no `configDiagnostics` at all ([`info_probe.py`](13-cross-ledger-shapes-skipped/info_probe.py), stock).
 
-## Proposed fix
+## Fix (`6a06f34`)
 
-Encode every IRI in the pulled shapes into a validation-local overlay, instead of dropping triples whose IRIs the data ledger lacks. The overlay lives only for that validation, so D's persistent namespace registry stays untouched, which is the churn the current code avoids. An IRI D has never used then simply matches none of D's data. That gives SHACL's answers: a required property is missing, and a value is not an instance of an unseen class.
+`ShapesArtifactWire::translate_to_schema_bundle_flakes` now encodes every subject, predicate, IRI object and literal datatype using the staged registry's query encoder. Registered terms keep D's Sids; an unregistered term keeps its full IRI in the validation-local `SchemaBundleOverlay` (EMPTY namespace, or OVERFLOW when the registry is exhausted). This preserves the complete pulled shape without allocating persistent namespace codes on D. Both transaction validation and `Fluree::validate_ledger` use this translator.
 
-Short of that, fail closed. Refuse the transaction, or reject the config at write time, when translating a shape from `f:shapesSource` would drop any of its triples, instead of validating with fewer shapes than the model holds.
+The existing full-IRI decoding also serves violation reports and cross-ledger `sh:class` membership. Missing paths violate `sh:minCount`; unseen classes and `sh:in` values reject unrelated values; a value-set member declared on M still passes. The encoder has a fail-closed boundary naming the shape and IRI if encoding ever fails. Malformed literal parsing continues to fail validation.
 
-Other options considered:
-- Allocate permanent namespace codes in D for model-only IRIs. This works, but it is the churn the doc comment rejects.
-- Translate only shape-internal subjects (node shapes, named property shapes, list cells) into their own namespace space. This misses a `sh:path` D has never used.
+The compiled-shape cache now retains the namespace-table identity as well as the snapshot, shape/schema epochs and source. A committed namespace registration invalidates the cache, since a full-IRI term must then become the newly registered Sid. Transactions allocating namespaces still bypass compile reuse. The wire and compiled source keys already include M's ledger, graph, resolved time and commit identity, so the next validation sees a changed model.
 
-## Workaround
+`sh:sparql` shape and constraint nodes survive translation too. Queries still lower against D's staged registry. An unknown predicate has no matches, but `FILTER NOT EXISTS` can therefore report a missing property. The earlier documentation's claim that all such constraints are inert was wrong; both the cross-ledger policy guide and SHACL cookbook are corrected.
+
+No new `configDiagnostics` warning is needed for absent namespaces: these are valid configurations and validation now enforces their shapes. The regression checks that ledger info has no configuration warning while the model shapes remain present. Runtime translation/compilation failures are errors, not a reason to validate a reduced shape set.
+
+## Regression coverage
+
+[`it_shapes_namespace_overlay.rs`](../fluree-db-api/tests/it_shapes_namespace_overlay.rs) is included through `#[path]` in the existing `grp_graphsource` binary; no new Cargo test target is added. It covers:
+
+- Same-ledger control, fresh data ledger, previously used data IRIs, unrelated shape namespace, both shape namespaces registered, and blank-node property shapes. Missing values and non-members fail; the model's valid member passes.
+- `sh:in` over an unseen value IRI, including a conforming write that first registers its namespace.
+- JSON-LD inserts, direct Turtle inserts, and standalone validation with full shape/path IRIs in the report.
+- Unchanged persistent namespace registry after transaction and standalone validation, plus ledger-info diagnostics.
+- Model changes after cached validation and namespace registration after cached validation.
+- A pulled `sh:sparql` constraint using `FILTER NOT EXISTS` over an unseen path, with rejecting and conforming writes.
+
+Before the fix, the initial 11-test suite had 2 passes and 9 failures; the same-ledger control passed. With translation fixed but the cache guard temporarily removed, the namespace-registration regression still failed (invalid data committed), proving the separate cache fix is necessary.
+
+Validation with the fix: API library **996 passed, 1 ignored** (an existing performance benchmark); graph-source group **385 passed**, including all **13** new regressions. API all-targets clippy with `shacl` and warnings denied, and workspace formatting checks pass. Tests and clippy ran offline with debug info and incremental builds disabled in the shared target. Other integration groups and the historical Python/server probe were not rerun.
+
+```sh
+cargo test --offline -p fluree-db-api --features shacl --lib --test grp_graphsource
+cargo clippy --offline -p fluree-db-api --features shacl --all-targets --no-deps -- -D warnings
+cargo fmt --all --check
+```
+
+## Workaround on an unfixed build
 
 - Keep shapes in the data ledger itself (same-ledger `f:shapesSource`). Nothing is dropped then, as the control case shows.
 - Or, when a data ledger is created and on every model release, write one transaction into the data ledger that registers every namespace the model's shapes use, including the namespaces of the shape node IRIs and every `sh:path` and `sh:class` IRI. Then prove it with a probe write the shapes must reject.
@@ -70,6 +93,7 @@ Other options considered:
 
 ## History
 
+- **13 December 2026:** fixed with a validation-local full-IRI overlay and namespace-aware compile-cache invalidation; regression tests and documentation updated, by `6a06f34`.
 - **26 November 2026:** found while checking a shared-shapes design, and confirmed the same day on stock and on the full-patch build. Recorded on `main` as `c50d754`; completed, with the ledger-info probe, in `a82e1bb`, and its usage line corrected in `e23c063`. Not fixed.
 
 ## Related
