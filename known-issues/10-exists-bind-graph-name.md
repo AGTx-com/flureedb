@@ -1,12 +1,12 @@
 # 10. An EXISTS whose BIND computes its GRAPH name never matches
 
-Found on 26 November 2026, during policy-evaluation work on this fork's `policy-reuse/engine` branch. Confirmed the same day on the stock v4.2.9 release (`3b8d19e649a6`) and on the fork's full-patch build. **Not fixed.** Not reported to Fluree.
+Found on 26 November 2026, during policy-evaluation work on this fork's `policy-reuse/engine` branch. Confirmed the same day on the stock v4.2.9 release (`3b8d19e649a6`) and on the fork's full-patch build. **Fixed by `8edff7d`.** Not reported to Fluree.
 
 **Severity: report privately.** The `NOT EXISTS` form makes a policy allow what it should refuse, as bugs [1](01-graph-ids-after-index-install.md) to [4](04-named-graph-annotation-lookups.md) do. Keep this record internal until Fluree gives a private channel.
 
-**Cause in brief.** Fluree evaluates this kind of check once for all rows instead of once per row. It has a guard that forces per-row evaluation for a related case, a graph name that comes from outside the check, but the guard doesn't cover a graph name computed inside the check. Fluree's code points to its own issue #1443 for that related case. The fix is to extend the guard to this shape. Details under [Cause](#cause) and [Proposed fix](#proposed-fix).
+**Cause in brief.** The semijoin decision treated a variable produced anywhere inside the check as sufficient for standalone execution. A `BIND` can need that variable before the inner graph pattern produces it. The fix detects that computation dependency and uses the existing per-row evaluator. Constant calculations and calculations whose inputs are guaranteed by earlier inner patterns keep their old plans. Details under [Cause](#cause) and [Fix](#fix).
 
-## What goes wrong
+## What goes wrong on an unfixed build
 
 The trigger is a `FILTER EXISTS` or `FILTER NOT EXISTS` whose inner patterns do two things:
 - they compute a named-graph IRI with `BIND`, from a value;
@@ -30,7 +30,7 @@ Whatever the data:
 
 The same happens in a policy's `f:query`, where `$value` takes the place of `?w` and `$identity` the place of `?u`.
 
-## Scope, measured
+## Scope, measured before the fix
 
 Each case ran on the stock v4.2.9 release (`3b8d19e649a6`) and on the fork's full-patch build, both before and after `fluree reindex`. The two builds gave identical results. Data:
 - `ex:doc1` belongs to `ex:ws1`, and `ex:doc2` to `ex:ws2`;
@@ -50,41 +50,53 @@ Each case ran on the stock v4.2.9 release (`3b8d19e649a6`) and on the fork's ful
 - the same `BIND` and `GRAPH` as a plain policy `ASK` with no `FILTER EXISTS` wrapper;
 - `GRAPH ?g` with no `BIND`.
 
-**Not run:**
+**Not run in the original investigation:**
 - write (`f:modify`) checks. They share the existence check, so they are very likely affected the same way;
 - JSON-LD and Cypher spellings of the shape;
 - other functions in the `BIND`.
 
 ## Cause
 
-**In plain terms:** Fluree evaluates this kind of check once for all rows instead of once per row. It has a guard that forces per-row evaluation for a related case, a graph name that comes from outside the check, but the guard doesn't cover a graph name computed inside the check. Fluree's code points to its own issue #1443 for that related case. The fix is to extend the guard to this shape.
+`choose_exists_strategy` in `fluree-db-query/src/execute/where_plan.rs` intersected the outer schema with all variables produced by the inner patterns. Because the inner `GRAPH` triple produces both `?u` and `?w`, it chose a semijoin keyed by those variables. The standalone build has no outer row when its earlier `BIND` reads `?w`.
 
-**In the source:** the cause is in planning. `choose_exists_strategy` (`fluree-db-query/src/execute/where_plan.rs:547–592` on `main`) picks a semijoin for this `EXISTS`:
-- The inner patterns produce `?u` and `?w` through the `GRAPH` triple.
-- They read no outer value they don't produce. So the strategy keys a semijoin on `(?u, ?w)` (`:590`). The semijoin evaluates the inner patterns once, without the outer row, builds the set of keys and probes each row against it.
+The existing `GraphVarCorrelated` fallback covers a graph variable supplied by the outer schema, not this locally computed `?g`. The `OuterOnlyConsumed` fallback also misses it: `?w` is produced inside, just too late.
 
-Fluree already falls back to per-row evaluation when a `GRAPH` variable is bound by the outer side. That is `ExistsFallbackReason::GraphVarCorrelated` (`:484–496`, `:585–588`, upstream issue #1443): a standalone `GRAPH ?g` binds raw IRIs that never hash-match the encoded subjects of the outer scan. Here the `GRAPH` variable is bound inside the inner patterns, by the `BIND`. `has_outer_correlated_graph_var` (`:500`) therefore returns false, and the semijoin is used.
-
-The build yields no key for any row: the policy-reuse branch's work counters record zero build rows for this condition. The exact step inside the build that drops the rows has not been traced. Per-row evaluation decides correctly: the plain `ASK` policy above is the same condition evaluated with the row's values in place.
+The lost rows can now be traced through the operators: evaluating the `BIND` without `?w` leaves its result unbound. `GraphOperator` sees a binding slot for `?g` but cannot extract a graph IRI from it, so it queues no graph work for that row. The semijoin therefore builds no matching keys. Seeding the check with the outer row supplies the missing value before the computation.
 
 ## What the standards say
 
 SPARQL 1.1 defines `EXISTS` by substitution (section 18.6, `substitute`): the pattern is evaluated with the current row's values in place. With that substitution, the `BIND` computes the row's own graph name and the pattern matches. A semijoin is an optimization and must give the same answer. The planner's own fallbacks exist for exactly the shapes where it cannot.
 
-## Proposed fix
+## Fix
 
-Route this shape per row, as `GraphVarCorrelated` does. In `choose_exists_strategy`, fall back to the per-row `ExistsOperator` in either of these cases:
-- a `GRAPH ?g` inside the inner patterns names a variable that an inner `BIND` also binds;
-- more generally, a `BIND` reads a key variable that only a later inner pattern produces.
+**Fixed by `8edff7d`.** The strategy selector now detects when a `BIND` or `UNWIND` expression reads an outer variable before earlier inner patterns guarantee it is bound. Such a check uses `ExistsOperator` with the current row's bindings, for both `EXISTS` and `NOT EXISTS`.
 
-Tests, written first:
-- the two shapes in this record, as engine tests for an ordinary query and for a view policy;
-- each in `EXISTS` and `NOT EXISTS`, before and after indexing;
-- plus the compare-after control.
+The check is independent of the function spelling and of whether its result names a graph. It follows nested groups and value expressions, including a graph IRI chosen using a nested `EXISTS`. It uses the existing `must_bind_vars` analysis, so an optional producer, an incomplete UNION, or an erroring BIND cannot falsely establish that an input is available. MINUS and independent subqueries retain independent evaluation. The `OPTIONAL { ... } FILTER(!BOUND(?v))` rewrite shares the corrected strategy selector; ordinary OPTIONAL already uses seeded evaluation.
 
-**Cost of the fix:** these checks run per row instead of building once. For a policy condition over one fact, that is the cheaper plan anyway.
+The existing plans remain for constant graph calculations, calculations after required inner patterns supply their inputs, ordinary shared-key existence checks, and genuinely uncorrelated checks. The latter already cache a single boolean in `ExistsOperator`; they do not need a semijoin with an empty key.
 
-## Workaround
+**Cost:** affected checks now execute per outer row and stop on the first match, instead of building an incorrect result once. Planning adds a dependency walk. No representative performance benchmark was measured; planner assertions pin the unchanged strategies for the unaffected controls.
+
+## Regression coverage
+
+`fluree-db-query/src/execute/where_plan.rs` pins direct and nested computation dependencies, expression-embedded EXISTS, UNWIND, partial versus complete UNION producers, OPTIONAL producers, and independent MINUS/subquery scopes. Controls retain the semijoin for constant graph bindings and earlier required inputs; existing tests retain the uncorrelated cached-existence plan and ordinary absence semijoins.
+
+`fluree-db-api/tests/it_exists_bind_graph.rs` (registered in `grp_query`) checks exact results for SPARQL and JSON-LD EXISTS/NOT EXISTS, nested UNION, an expression-computed graph, OPTIONAL absence rewriting, and independent MINUS. Policy conditions check an EXISTS grant and a NOT EXISTS refusal for two members and a nonmember, including membership facts placed in the wrong graph.
+
+The final offline checks used the shared target directory, disabled debug info and incremental compilation:
+
+- `cargo test --offline -p fluree-db-query`: **1,984 passed**, 4 ignored (unit, integration and documentation tests).
+- `cargo test --offline -p fluree-db-api --lib --test grp_query --test grp_policy`: **1,639 passed**, 2 ignored (866 library, 624 query, 149 policy).
+- Restoring the original planner while keeping the final integration fixtures produced **9 failures**; the independent MINUS control passed. Restoring the fix made all **10** focused integration tests pass.
+
+- `cargo clippy --offline -p fluree-db-query -p fluree-db-api --all-targets --no-deps` and `cargo fmt --all -- --check`: passed.
+- Built the CLI offline with `cargo build --offline -p fluree-db-cli --no-default-features --bin fluree`. The minimal build emitted three unused SQL-helper warnings and a macOS linker unwind-table-size warning; it completed successfully.
+- `python3 -I known-issues/10-exists-bind-graph-name/query_repro.py <built-fluree>`: **6/6** comparisons passed, including the compare-after control, before and after indexing ([output](10-exists-bind-graph-name/results-query-fixed.txt)).
+- `python3 -I known-issues/10-exists-bind-graph-name/policy_repro.py <built-fluree>`: **36/36** reader decisions agreed with the ordinary queries across 12 condition/mode cases, including all controls ([output](10-exists-bind-graph-name/results-policy-fixed.txt)).
+
+Write-policy and Cypher execution were not separately exercised; no full workspace test run or performance benchmark was made.
+
+## Workaround on an unfixed build
 
 Either of these decides correctly on both builds:
 - compute the expected name, then compare it after `GRAPH ?g`: `FILTER(STR(?g) = ?expected)`;
@@ -97,6 +109,8 @@ Any query or policy whose `FILTER EXISTS` or `FILTER NOT EXISTS` computes a grap
 ## History
 
 - **26 November 2026:** found during policy-evaluation work on the `policy-reuse/engine` branch, whose work counters showed the check building no key. Confirmed the same day on the stock v4.2.9 release and on the fork's full-patch build, before and after `fluree reindex`, in ordinary queries and in policies. Recorded on `main` as `3455416`; the plain-terms statement of the cause added in `7b95064`. Not fixed.
+
+- **13 December 2026:** fixed by `8edff7d`, with generic computation-dependency detection in the EXISTS strategy selector and query/policy regression coverage. The original release measurements above remain as history. Severity remains **report privately**.
 
 ## Related
 

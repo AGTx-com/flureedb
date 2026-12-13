@@ -1,0 +1,7 @@
+fluree 4.2.9
+novelty  EXISTS, BIND computes the GRAPH name       expected=[alice doc2; bob doc1] got=[alice doc2; bob doc1] 
+novelty  NOT EXISTS, BIND computes the GRAPH name   expected=[alice doc1; bob doc2] got=[alice doc1; bob doc2] 
+novelty  EXISTS, compare after GRAPH ?g (control)   expected=[alice doc2; bob doc1] got=[alice doc2; bob doc1] 
+indexed  EXISTS, BIND computes the GRAPH name       expected=[alice doc2; bob doc1] got=[alice doc2; bob doc1] 
+indexed  NOT EXISTS, BIND computes the GRAPH name   expected=[alice doc1; bob doc2] got=[alice doc1; bob doc2] 
+indexed  EXISTS, compare after GRAPH ?g (control)   expected=[alice doc2; bob doc1] got=[alice doc2; bob doc1] 
