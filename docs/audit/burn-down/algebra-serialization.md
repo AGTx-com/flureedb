@@ -1,9 +1,9 @@
 # Algebra/OPTIONAL-scope + Output/Serialization — Deep Audit (burn-down W-1/W-2)
 
 **Cluster owner deliverable — pre-implementation deep audit. No source was
-modified (only this document).** This is the ninth cluster doc, owning the 14
+modified (only this document).** This is the ninth cluster doc, covering the 13 remaining of the original 14
 register entries the Stage-2 cross-check found unowned (ROADMAP §2 work-streams
-**W-1** algebra/OPTIONAL-scope (9) and **W-2** output/serialization (5)). Parent
+**W-1** algebra/OPTIONAL-scope (8; join-combo-2 fixed by bug 12) and **W-2** output/serialization (5)). Parent
 context: `docs/audit/burn-down/ROADMAP.md` §2/§3/§6.1; the reassignment origin
 in `docs/audit/burn-down/expression-semantics.md` §6; perf discipline in
 `docs/audit/2026-07-sparql-testsuite-audit.md` §6; parity rules in
@@ -31,7 +31,7 @@ compilation stages and compose without conflict; §2 states the one place D1's
 
 ## 0. Executive summary
 
-The 14 entries are **not two clusters with one root cause each** — they are
+The 13 remaining entries are **not two clusters with one root cause each** — they are
 **six** distinct defects. The register/roadmap groupings are partly wrong; the
 five corrections below are load-bearing and change PR ownership.
 
@@ -40,7 +40,7 @@ five corrections below are load-bearing and change PR ownership.
 | **A. FILTER/BIND scope leak** | filter-nested-2, dawg-optional-filter-005 | parser unwraps single-child `{ }` groups (`pattern.rs:228`) + lowerer flattens a group's own FILTER/BIND, so the scope boundary is lost and the FILTER sees an enclosing-scope variable | **PR-W1** (this cluster) |
 | **B. Subquery merge of an optionally-produced correlation var** | join-scope-1 | `subquery.rs::self_produced_vars` (`:694`) excludes OPTIONAL-bound vars, so a correlation var bound only via OPTIONAL is not a join key; the merge keeps the parent's value and silently drops the subquery's conflicting binding | **PR-W1** (this cluster) |
 | **C. Correlated-OPTIONAL executor** | nested-opt-1, nested-opt-2 | OPTIONAL is executed as a per-row **correlated** left-join (`optional.rs`, `SeedOperator`); SPARQL requires the body evaluated as an independent scope then left-joined. Divergence appears when the body rebinds a shared variable (through a nested OPTIONAL, C-1) or when a shared var appears in both the left and a later sibling OPTIONAL body (C-2) | **PR-W1-OPT** (separate, higher-risk) |
-| **D. GRAPH-var dependent** | join-combo-2, dawg-optional-complex-2/3/4 | all four use a `GRAPH ?var` block; blocked by the GRAPH-var-as-literal + default-graph-enumeration defects | **PR-G1** (verify after) |
+| **D. GRAPH-var dependent** | dawg-optional-complex-2/3/4 | all three use a `GRAPH ?var` block; blocked by the GRAPH-var-as-literal + default-graph-enumeration defects | **PR-G1** (verify after) |
 | **E. CONSTRUCT template blank nodes** | construct-3, construct-4, constructlist | template bnodes (`[ ]`, `_:a`, and collection first/rest) lower to `_:`-named `Var`s the WHERE never binds; `construct.rs::instantiate_row` (`:104`) skips any triple with an unbound term → empty graph | **PR-W2** (this cluster) |
 | **F. Pattern-object datatype-drop (NOT escaping)** | quotes-3, quotes-4 | a plain-string pattern object matches a `:someType`-typed literal of the same lexeme and vice-versa — the scan-path datatype-drop of open-eq-02 / D5b, not string-escape serialization | **PR-X2** (reclassified out) |
 
@@ -53,7 +53,7 @@ five corrections below are load-bearing and change PR ownership.
   the **parser** (`parse/query/pattern.rs:228`) and **lowerer**
   (`lower/pattern.rs`); the join-scope fix is in `subquery.rs`; the nested-opt
   fix is in `optional.rs`. `where_plan.rs::partition_eligible_filters` is not
-  implicated in any of the nine. **W-1 has no dependency on PR-X1** and is
+  implicated in any of the eight remaining. **W-1 has no dependency on PR-X1** and is
   parallel-safe with it (they touch disjoint files and stages). The "land PR-X1
   first" sequencing note for W-1 is void.
 
@@ -68,7 +68,7 @@ five corrections below are load-bearing and change PR ownership.
 - **C3 — W-1 is four defects, not one "FILTER-scope" cluster.** Only
   filter-nested-2 and dawg-optional-filter-005 are the FILTER-scope class named
   by `expression-semantics.md` §6. join-scope-1 is a subquery-merge bug,
-  nested-opt-1/2 are OPTIONAL-executor bugs, and four are GRAPH-var-gated.
+  nested-opt-1/2 are OPTIONAL-executor bugs, and three remain GRAPH-var-gated; join-combo-2 is fixed by bug 12.
 
 - **C4 — all three `optional-complex-*` tests are GRAPH-var-dependent, not just
   complex-2.** `expression-semantics.md` §6 flags only complex-2 as using
@@ -193,15 +193,19 @@ Expected **2** (`{v:1,w:3}`,`{v:1,w:4}`); actual **1** (`{v:1}`, w unbound).
 
 ### Family D — GRAPH-var dependent (gated on PR-G1)
 
-All four use a `GRAPH ?var` block and fail on the GRAPH-var-as-literal +
+The three remaining tests use a `GRAPH ?var` block and fail on the GRAPH-var-as-literal +
 default-graph-enumeration defects documented in `named-graph-dataset.md` §1/§3
 (BUG-2/BUG-5) and `residual-eval.md` §3.1 (A1-A4). `burndown/pr-g1` is an empty
 placeholder at `0b84e6e24` (no engine work landed yet), so a graph-fixed
 build cannot be run; these are classified, not reproduced-post-fix.
 
-- **join-combo-2** — `{ GRAPH ?g { ?x ?p 1 } { ?x :p ?y } UNION { ?p a ?z } }`.
-  Expected 1, actual 4. The `GRAPH ?g` block mis-binds `?x` (as a literal, and
-  the default graph is enumerated) → spurious `?x` rows feed the UNION join.
+- **join-combo-2 — fixed** by [bug 12](../../../known-issues/12-graph-drops-unbound-variable.md)
+  (`b3a30bf`): GRAPH keeps the inner binding when the parent is unbound.
+  CI now reports a pass; the skip-register entry is removed. Original probe:
+  `{ GRAPH ?g { ?x ?p 1 } { ?x :p ?y } UNION { ?p a ?z } }`.
+  The original audit recorded expected 1, actual 4 and attributed the mismatch
+  to GRAPH-var typing/default-graph enumeration. Bug 12 resolves the remaining
+  failure; this test is no longer pending PR-G1.
 - **dawg-optional-complex-2** — `GRAPH ?x { [] foaf:name ?name; foaf:nick ?nick }`
   + OPTIONAL/UNION. Expected 2, actual 6.
 - **dawg-optional-complex-3** — `GRAPH ?x { [] … }` + nested OPTIONAL. Expected 2,
@@ -209,7 +213,7 @@ build cannot be run; these are classified, not reproduced-post-fix.
 - **dawg-optional-complex-4** — `GRAPH ?g { [] … }` **inside** an OPTIONAL.
   Expected 5, actual 5 but non-isomorphic bindings.
 
-Acceptance: after PR-G1 lands, **re-run all four**; complex-3/4 (which combine
+Acceptance: after PR-G1 lands, **re-run the three remaining tests**; complex-3/4 (which combine
 GRAPH with nested OPTIONAL) may retain a Family-C residual and must be verified,
 not assumed green.
 
@@ -352,7 +356,8 @@ change in the cluster; isolate it so PR-W1 stays low-risk and bisectable.
 ### Reclassifications (no W-1/W-2 code)
 
 - **quotes-3/4 → PR-X2** (D5b scan-path datatype constraint). Remove from W-2.
-- **join-combo-2, optional-complex-2/3/4 → PR-G1**; re-verify complex-3/4 for a
+- **join-combo-2 → fixed by bug 12 (`b3a30bf`)**; deregistered.
+- **optional-complex-2/3/4 → PR-G1**; re-verify complex-3/4 for a
   Family-C residual afterward.
 
 ---
@@ -419,12 +424,12 @@ every OPTIONAL query is in scope. E is contained to `format/construct.rs` +
   with the two entries kept registered if the prepare-time
   well-designed detection can't be made bench-clean.
 
-**Not owned here:** join-combo-2 + optional-complex-2/3/4 (PR-G1, verify after);
+**Not owned here:** optional-complex-2/3/4 (PR-G1, verify after);
 quotes-3/4 (PR-X2 D5b).
 
-**Register accounting (this cluster's 14):** PR-W1 −3, PR-W2 −2 now (+
-constructlist −1 jointly with PR-1), PR-W1-OPT −2, PR-G1 −4 (verify), PR-X2 −2
-(reclassified). Full green requires PR-1 (constructlist), PR-G1 (4), PR-X2 (2),
+**Register accounting (13 remaining of this cluster's original 14; join-combo-2 fixed by bug 12):** PR-W1 −3, PR-W2 −2 now (+
+constructlist −1 jointly with PR-1), PR-W1-OPT −2, PR-G1 −3 (verify), PR-X2 −2
+(reclassified). Full green requires PR-1 (constructlist), PR-G1 (3), PR-X2 (2),
 plus the three owned efforts.
 
 **Risks.**

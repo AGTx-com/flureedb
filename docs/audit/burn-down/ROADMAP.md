@@ -221,13 +221,14 @@ defined in §4.
 
 ### Unowned work-streams needing a ninth cluster doc or divergence sign-off
 
-- **W-1 Algebra/FILTER-scope + nested-OPTIONAL cluster (9 entries):**
-  algebra/filter-nested-2, join-combo-2, join-scope-1, nested-opt-1/2,
+- **W-1 Algebra/FILTER-scope + nested-OPTIONAL cluster (8 entries; join-combo-2 fixed):**
+  algebra/filter-nested-2, join-scope-1, nested-opt-1/2,
   optional/dawg-optional-complex-2/3/4, optional-filter-005. Verified real
   (filter-nested-2 reproduces as a scope bug). Its fix territory is
   `where_plan.rs` filter partitioning — **the same machinery PR-X1's D1
   touches**; land PR-X1 first and give this cluster a single owner before it
-  starts.
+  starts. `join-combo-2` now passes since [bug 12](../../../known-issues/12-graph-drops-unbound-variable.md)
+  (`b3a30bf`): GRAPH keeps the inner binding when the parent is unbound.
 - **W-2 Output/serialization cluster (5 entries):** construct-3/4
   (reification output), quotes-3/4 (string-escape serialization), and
   **constructlist** (per-solution bnode instantiation in CONSTRUCT templates —
@@ -239,10 +240,10 @@ defined in §4.
 Cross-check firm total 411, adjusted for verdicts: −1 (constructlist out of
 PR-1) +3 (sort-3/6/8 into PR-H1) +2 (base-prefix-2/5 into PR-BASE) +3
 (eq-graph-1/2/4 into PR-G1+PR-X2) = **≈418 entries removed by the firm slate**.
-Remaining ≈186 = 63 not-applicable + 50 entailment (−3 via PR-ENT) + 39
-triple-term eval epic + 10 lang-basedir + 8 D6 + 2 empty-graph + **14 orphans**
-(W-1: 9, W-2: 5). With all gates favorable: ≈124 remain (63 NA + 47 entailment
-+ 14 orphans pending W-1/W-2). Caveats already priced in: pp34/pp35/exists03
+Remaining ≈185 = 63 not-applicable + 50 entailment (−3 via PR-ENT) + 39
+triple-term eval epic + 10 lang-basedir + 8 D6 + 2 empty-graph + **13 orphans**
+(W-1: 8, W-2: 5). With all gates favorable: ≈123 remain (63 NA + 47 entailment
++ 13 orphans pending W-1/W-2). `join-combo-2` is already fixed (bug 12). Caveats already priced in: pp34/pp35/exists03
 firm only because PR-BASE + PR-G1 explicitly adopt them; wave-2's −27 assumes
 D-1 = accept.
 
@@ -521,7 +522,7 @@ closed against PR-G1.
 | SPARQL10_QUERY_EVAL: basic#list-1..4 | → parser cluster P1 (collection triple silently dropped today because the API swallows parse diagnostics). Owner: PR-1 |
 | SPARQL10_QUERY_EVAL: basic#base-prefix-1/2/5 | → PR-BASE (relative-IRI/BASE resolution at lower time); base-prefix-1's lexer half in PR-1 |
 | SPARQL10_QUERY_EVAL: sort#dawg-sort-3/6/8 | → harness `.rdf` DAWG parser (`Event::Empty` state-stack skew — engine output verified correct). Owner: PR-H1 |
-| SPARQL10_QUERY_EVAL: algebra/filter-nested-2, join-combo-2, join-scope-1, nested-opt-1/2, optional-complex-2/3/4, optional-filter-005 | → **W-1 algebra cluster** (no doc yet; complex-2 also gated on PR-G1) |
+| SPARQL10_QUERY_EVAL: algebra/filter-nested-2, join-scope-1, nested-opt-1/2, optional-complex-2/3/4, optional-filter-005 | → **W-1 algebra cluster** (no doc yet; complex-2 also gated on PR-G1); join-combo-2 fixed by bug 12 (`b3a30bf`), deregistered |
 | SPARQL10_QUERY_EVAL: construct-3/4, quotes-3/4 | → **W-2 serialization cluster** (no doc yet) |
 | SPARQL10_QUERY_EVAL: expr-equals#eq-graph-1/2/4 | → joint PR-G1 (GRAPH-var) + PR-X2 (D5); second lander removes |
 | SPARQL11_CSV_TSV: csv03 | Comment correct. Owner: PR-L2 |

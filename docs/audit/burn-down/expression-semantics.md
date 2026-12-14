@@ -17,9 +17,9 @@ is stated.
 
 ## 0. Scope and headline
 
-This is the largest, most perf-sensitive cluster (~110 register entries across
+This is the largest, most perf-sensitive cluster (~109 register entries across
 17 categories). It decomposes into **13 engine defects plus GH #1319**, and
-**~28 register entries that are not expression-semantics bugs at all** (harness
+**~27 register entries that are not expression-semantics bugs at all** (harness
 result-parsing, the algebra/OPTIONAL-scope cluster, CONSTRUCT/serialization,
 the GRAPH-var-as-literal issue) and should be reassigned — see §6.
 
@@ -507,13 +507,16 @@ move to the named owner so the register reflects the true root cause:
   unbound variable — `sort-3` has an `OPTIONAL` mbox). Fluree's sort output is
   correct (4 rows, unbound-first ASC). → Phase-A / harness owner, not the engine.
 - **Algebra / OPTIONAL & join variable scope**: `algebra/{filter-nested-2,
-  join-scope-1, join-combo-2, nested-opt-1, nested-opt-2}`,
+  join-scope-1, nested-opt-1, nested-opt-2}`,
   `optional/{complex-2,3,4}`, `optional-filter/dawg-optional-filter-005`. These
   are FILTER-scope (`{ :x :p ?v . { FILTER(?v = 1) } }` → expected 0, actual 1 —
   Fluree lets a nested-group FILTER see an enclosing-scope variable) and
   nested-OPTIONAL/join-scope semantics — the algebra cluster, not value
   semantics. `optional/complex-2` additionally uses `GRAPH ?x` and is blocked by
   the known GRAPH-var-bound-as-literal issue (audit §8).
+  `join-combo-2` is fixed by [bug 12](../../../known-issues/12-graph-drops-unbound-variable.md)
+  (`b3a30bf`): GRAPH keeps the inner binding when the parent is unbound;
+  it now passes and is removed from the register and these counts.
 - **GRAPH + equality**: `expr-equals/eq-graph-1/2/4` combine `GRAPH` with `=`;
   gated on the GRAPH-var issue (algebra) plus D5.
 - **CONSTRUCT/serialization**: `construct/construct-3`, `construct-4`
@@ -528,7 +531,7 @@ move to the named owner so the register reflects the true root cause:
   form in CSV output (audit §8); a CSV serializer fix (related to D6's canonical
   form), not comparison semantics.
 
-Removing these from the expression cluster's accounting: of ~110 register
+Removing these from the expression cluster's accounting: of ~109 register
 entries nominally in scope, **~82 are genuine expression/value-semantics engine
-defects** (the 13 D-items + #1319), and **~28 are misattributed** to the six
+defects** (the 13 D-items + #1319), and **~27 are misattributed** to the six
 buckets above.
