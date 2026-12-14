@@ -7051,3 +7051,179 @@ async fn annotation_on_a_reverse_property_reifies_the_stored_edge() {
         );
     }
 }
+
+#[cfg(feature = "shacl")]
+mod shacl_annotations {
+    use super::*;
+
+    const TYPE_SHAPE: &str = "sh:targetSubjectsOf rdf:reifies ; sh:class ex:MembershipTerms .";
+
+    async fn ledger_with_shape(shape: &str) -> (MemoryFluree, MemoryLedger) {
+        let fluree = FlureeBuilder::memory().build_memory();
+        let ledger_id = "it/edge-annotations:shacl";
+        let result = fluree
+            .stage_owned(genesis_ledger(&fluree, ledger_id))
+            .upsert_turtle(&format!(
+                r"
+                @prefix sh: <http://www.w3.org/ns/shacl#> .
+                @prefix f: <https://ns.flur.ee/db#> .
+                @prefix ex: <http://example.org/> .
+                @prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .
+                GRAPH ex:shapes {{ ex:Shape a sh:NodeShape ; {shape} }}
+                GRAPH <urn:fluree:{ledger_id}#config> {{
+                    ex:Config a f:LedgerConfig ; f:shaclDefaults ex:Validation .
+                    ex:Validation f:shaclEnabled true ; f:shapesSource ex:Source .
+                    ex:Source a f:GraphRef ; f:graphSource ex:Selector .
+                    ex:Selector f:graphSelector ex:shapes .
+                }}
+                "
+            ))
+            .execute()
+            .await
+            .expect("seed shape and enforcement");
+        (fluree, result.ledger)
+    }
+
+    fn annotated_edge(annotation: JsonValue) -> JsonValue {
+        json!({
+            "@context": ctx(), "@graph": "http://example.org/a", "@id": "ex:alice",
+            "ex:memberOf": {"@id": "ex:workspace", "@annotation": annotation}
+        })
+    }
+
+    async fn membership(shape: &str, annotation: JsonValue) -> (MemoryFluree, MemoryLedger) {
+        let (fluree, ledger) = ledger_with_shape(shape).await;
+        let result = fluree
+            .insert(ledger, &annotated_edge(annotation))
+            .await
+            .expect("valid annotated membership");
+        (fluree, result.ledger)
+    }
+
+    async fn assert_detach_rejected(delete: JsonValue) {
+        let (fluree, ledger) = membership(
+            r#"sh:targetSubjectsOf ex:memberOf ; sh:sparql ex:Constraint .
+               ex:Constraint sh:message "Membership requires an annotation" ;
+                   sh:select """SELECT $this WHERE {
+                       $this <http://example.org/memberOf> ?workspace .
+                       FILTER NOT EXISTS {
+                           ?annotation <http://www.w3.org/1999/02/22-rdf-syntax-ns#reifies>
+                               <<( $this <http://example.org/memberOf> ?workspace )>> .
+                       }
+                   }""" ."#,
+            json!({"@id": "ex:membership", "ex:role": "editor"}),
+        )
+        .await;
+        let error = fluree
+            .update(ledger, &json!({"@context": ctx(), "delete": delete}))
+            .await
+            .expect_err("detaching the only annotation must revalidate the surviving base edge");
+        assert!(
+            error
+                .to_string()
+                .contains("Membership requires an annotation"),
+            "{error}"
+        );
+    }
+
+    #[tokio::test]
+    async fn explicit_annotation_detach() {
+        assert_detach_rejected(json!({
+            "@graph": "http://example.org/a", "@id": "ex:alice",
+            "ex:memberOf": {"@id": "ex:workspace", "@annotation": {"@id": "ex:membership"}}
+        }))
+        .await;
+    }
+
+    #[tokio::test]
+    async fn last_annotation_body_retraction() {
+        assert_detach_rejected(json!({
+            "@graph": "http://example.org/a", "@id": "ex:membership", "ex:role": "editor"
+        }))
+        .await;
+    }
+
+    #[tokio::test]
+    async fn body_edit_reports_the_base_object() {
+        let (fluree, ledger) = membership(
+            r#"sh:targetObjectsOf ex:memberOf ; sh:sparql ex:Constraint .
+               ex:Constraint sh:message "Membership requires a role" ;
+                   sh:select """SELECT $this WHERE {
+                       ?member <http://example.org/memberOf> $this .
+                       FILTER NOT EXISTS {
+                           ?annotation <http://www.w3.org/1999/02/22-rdf-syntax-ns#reifies>
+                               <<( ?member <http://example.org/memberOf> $this )>> .
+                           ?annotation <http://example.org/role> ?role .
+                       }
+                   }""" ."#,
+            json!({"@id": "ex:membership", "ex:role": "editor", "ex:note": "kept"}),
+        )
+        .await;
+        let error = fluree.update(ledger, &json!({
+            "@context": ctx(), "delete": {
+                "@graph": "http://example.org/a", "@id": "ex:membership", "ex:role": "editor"
+            }
+        })).await.expect_err("the attachment survives without its required role");
+        assert!(
+            error.to_string().contains("Membership requires a role"),
+            "{error}"
+        );
+    }
+
+    async fn assert_type_required(shape: &str) {
+        let (fluree, ledger) = membership(
+            shape,
+            json!({"@id": "ex:membership", "@type": "ex:MembershipTerms", "ex:note": "kept"}),
+        )
+        .await;
+        let result = fluree
+            .insert(
+                ledger,
+                &json!({
+                    "@context": ctx(), "@graph": "http://example.org/b", "@id": "ex:membership",
+                    "ex:note": "other graph"
+                }),
+            )
+            .await
+            .expect("the same subject in another graph is not a reifier there");
+        let result = fluree.update(result.ledger, &json!({
+            "@context": ctx(),
+            "delete": {"@graph": "http://example.org/a", "@id": "ex:membership", "ex:note": "kept"},
+            "insert": {"@graph": "http://example.org/a", "@id": "ex:membership", "ex:note": "changed"}
+        })).await.expect("metadata updates preserve required type");
+        let Err(error) = fluree.update(result.ledger, &json!({
+            "@context": ctx(), "delete": {
+                "@graph": "http://example.org/a", "@id": "ex:membership", "@type": "ex:MembershipTerms"
+            }
+        })).await else {
+            panic!("accepted removal of the required type from a still-attached reifier");
+        };
+        assert!(error.to_string().contains("SHACL"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn new_reifier_without_required_type() {
+        let (fluree, ledger) = ledger_with_shape(TYPE_SHAPE).await;
+        let edge = annotated_edge(json!({"@id": "ex:membership", "ex:note": "kept"}));
+        let Err(error) = fluree.insert(ledger, &edge).await else {
+            panic!("accepted a new reifier without its required type");
+        };
+        assert!(error.to_string().contains("SHACL"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn reifier_type_removal_in_its_graph() {
+        assert_type_required(TYPE_SHAPE).await;
+    }
+
+    #[tokio::test]
+    async fn reifier_type_removal_with_whole_graph_discovery() {
+        assert_type_required(
+            r#"sh:targetSubjectsOf rdf:reifies ; sh:sparql ex:Constraint .
+               ex:Constraint sh:select """SELECT $this WHERE {
+                   FILTER NOT EXISTS { $this a <http://example.org/MembershipTerms> }
+               }""" ."#,
+        )
+        .await;
+    }
+}

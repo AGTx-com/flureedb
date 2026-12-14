@@ -4310,6 +4310,8 @@ pub struct ShaclValidationOutcome {
     pub reject_violations: Vec<fluree_db_shacl::ValidationResult>,
     /// Violations from graphs in `Warn` mode. The caller should log these.
     pub warn_violations: Vec<fluree_db_shacl::ValidationResult>,
+    /// A dependency contributed a rejection whose details the writer may not see.
+    pub reject_outside_focus: bool,
 }
 
 #[cfg(feature = "shacl")]
@@ -4365,7 +4367,7 @@ pub async fn validate_view_with_shacl(
         .with_additional_data_graphs(additional_data_g_ids)
         .with_constraint_failures(std::sync::Arc::clone(&constraint_failures));
     let enabled_graphs: HashSet<GraphId> = per_graph_policy.keys().copied().collect();
-    let report = validate_staged_nodes(
+    let (report, focus) = validate_staged_nodes(
         view,
         &engine,
         tracker,
@@ -4388,6 +4390,7 @@ pub async fn validate_view_with_shacl(
     // graph, fails the transaction with the constraint's error (fail closed);
     // on a Warning or Info shape, or in a Warn-mode graph, it is logged and
     // the transaction goes on, as a result there would.
+    let in_focus = |graph, node: &Sid| focus.get(&graph).is_some_and(|nodes| nodes.contains(node));
     let failures = constraint_failures.take();
     if let Some((failure, _)) = failures.iter().find(|(failure, _)| {
         failure.severity == fluree_db_shacl::Severity::Violation
@@ -4399,7 +4402,7 @@ pub async fn validate_view_with_shacl(
         if !failure
             .focus_node
             .as_ref()
-            .is_some_and(|focus| is_staged_shacl_focus(view, failure.graph_id, focus))
+            .is_some_and(|node| in_focus(failure.graph_id, node))
         {
             return Err(crate::TransactError::ShaclViolation(
                 crate::ShaclViolations::new(
@@ -4431,6 +4434,10 @@ pub async fn validate_view_with_shacl(
         let mode = mode_of(r.graph_id);
         match mode {
             fluree_db_core::ledger_config::ValidationMode::Reject => {
+                outcome.reject_outside_focus |= !r
+                    .graph_id
+                    .zip(r.focus_node.as_sid())
+                    .is_some_and(|(g, node)| in_focus(g, node));
                 outcome.reject_violations.push(r);
             }
             fluree_db_core::ledger_config::ValidationMode::Warn => {
@@ -4441,8 +4448,9 @@ pub async fn validate_view_with_shacl(
     Ok(outcome)
 }
 
-/// Whether a focus belonged to the original transaction-local validation scope.
-/// Dependency validation may reject other targets, but cannot disclose their details.
+/// Whether the staged facts directly name this subject or asserted reference.
+/// For rejection details use [`ShaclValidationOutcome::reject_outside_focus`],
+/// which also accounts for edits to an edge's annotation.
 #[cfg(feature = "shacl")]
 pub fn is_staged_shacl_focus(view: &StagedLedger, graph: GraphId, focus: &Sid) -> bool {
     view.staged_flakes_by_graph().any(|(g, flake)| {
@@ -4452,6 +4460,52 @@ pub fn is_staged_shacl_focus(view: &StagedLedger, graph: GraphId, focus: &Sid) -
                     && matches!(&flake.o,
             fluree_db_core::FlakeValue::Ref(value) if value == focus)))
     })
+}
+
+/// A body edit can leave the attachment unchanged, so its endpoints need
+/// not occur in the staged flakes. Look up only subjects the write edited.
+/// Newly attached or changed endpoints are already staged as assertions.
+#[cfg(feature = "shacl")]
+async fn include_annotation_endpoints(
+    view: &StagedLedger,
+    graph: GraphId,
+    subjects: &mut HashSet<Sid>,
+    tracker: Option<&Tracker>,
+) -> Result<()> {
+    use fluree_db_core::namespaces::{reifies_object_sid, reifies_subject_sid};
+    use fluree_db_core::{IndexType, RangeMatch, RangeTest};
+
+    let base = view.base();
+    if !base.snapshot.has_annotations && !base.novelty.attachments.has_annotations() {
+        return Ok(());
+    }
+    let mut db = base.as_graph_db_ref(graph);
+    if let Some(t) = tracker {
+        db = db.with_tracker(t);
+    }
+    let mut endpoints = Vec::new();
+    for subject in subjects.iter() {
+        for predicate in [reifies_subject_sid(), reifies_object_sid()] {
+            let facts = db
+                .range(
+                    IndexType::Spot,
+                    RangeTest::Eq,
+                    RangeMatch::subject_predicate(subject.clone(), predicate.clone()),
+                )
+                .await?;
+            if facts.is_empty() {
+                // Without a subject component this node isn't a reifier.
+                break;
+            }
+            for fact in facts {
+                if let FlakeValue::Ref(node) = fact.o {
+                    endpoints.push(node);
+                }
+            }
+        }
+    }
+    subjects.extend(endpoints);
+    Ok(())
 }
 
 /// Validate staged nodes against SHACL shapes, per graph.
@@ -4470,17 +4524,17 @@ async fn validate_staged_nodes(
     enabled_graphs: &HashSet<GraphId>,
     cross_ledger: Option<fluree_db_shacl::CrossLedgerMembership<'_>>,
     sparql_iri_encoder: Option<&(dyn fluree_db_query::parse::IriEncoder + Sync)>,
-) -> Result<ValidationReport> {
+) -> Result<(ValidationReport, HashMap<GraphId, HashSet<Sid>>)> {
     use fluree_vocab::namespaces::RDF;
     use fluree_vocab::rdf_names;
 
     // Fast path: no shapes means no validation work.
     if engine.cache().all_shapes().is_empty() {
-        return Ok(ValidationReport::conforming());
+        return Ok((ValidationReport::conforming(), HashMap::new()));
     }
 
     if !view.has_staged() {
-        return Ok(ValidationReport::conforming());
+        return Ok((ValidationReport::conforming(), HashMap::new()));
     }
 
     // Group staged focus nodes by graph. A subject may appear in multiple
@@ -4488,9 +4542,11 @@ async fn validate_staged_nodes(
     //
     // Ref-objects of assert flakes are pulled in as focus nodes too, so
     // `sh:targetObjectsOf` shapes targeting a newly-referenced node get
-    // evaluated on the write path. Retractions do NOT expand the focus set
-    // via their object — removing an inbound edge doesn't introduce
-    // validation work at the target.
+    // evaluated on the write path. Only retractions of attachment endpoints
+    // expand the focus set via their object. The base edge can survive
+    // detachment or removal of the last annotation property. A body edit
+    // can also leave the attachment unchanged, so check the old endpoints
+    // of edited subjects before adding referenced objects.
     //
     // Predicate-target applicability (`sh:targetSubjectsOf` / `ObjectsOf`)
     // is resolved inside `ShaclEngine::validate_node` by querying the
@@ -4508,12 +4564,22 @@ async fn validate_staged_nodes(
             .entry(g_id)
             .or_default()
             .insert(flake.s.clone());
+    }
+    for (&g_id, subjects) in &mut subjects_by_graph {
+        if enabled_graphs.contains(&g_id) {
+            include_annotation_endpoints(view, g_id, subjects, tracker).await?;
+        }
+    }
 
+    for (g_id, flake) in view.staged_flakes_by_graph() {
         // Ref-objects of assert flakes become focus nodes in the flake's
         // graph. This is the only way a node that wasn't otherwise touched
         // by the transaction gets pulled in to be validated against
         // `sh:targetObjectsOf` shapes targeting the newly-introduced edge.
-        if flake.op {
+        if flake.op
+            || fluree_db_core::is_reifies_subject(&flake.p)
+            || fluree_db_core::is_reifies_object(&flake.p)
+        {
             if let fluree_db_core::FlakeValue::Ref(obj) = &flake.o {
                 subjects_by_graph
                     .entry(g_id)
@@ -4605,10 +4671,13 @@ async fn validate_staged_nodes(
     // `violation_count()` (warnings/info don't reject), not `conforms`.
     let conforms = all_results.is_empty();
 
-    Ok(ValidationReport {
-        conforms,
-        results: all_results,
-    })
+    Ok((
+        ValidationReport {
+            conforms,
+            results: all_results,
+        },
+        subjects_by_graph,
+    ))
 }
 
 #[cfg(test)]

@@ -1736,6 +1736,7 @@ pub(crate) async fn apply_shacl_policy_to_staged_view(
         .map(|r| r as &(dyn fluree_db_query::parse::IriEncoder + Sync));
     let mut warn_violations = Vec::new();
     let mut reject_violations = Vec::new();
+    let mut reject_outside_focus = false;
     if let (Some(cache), Some(policy)) = (stored_cache, &stored_policy) {
         let outcome = validate_view_with_shacl(
             view,
@@ -1750,6 +1751,7 @@ pub(crate) async fn apply_shacl_policy_to_staged_view(
         .await?;
         warn_violations.extend(outcome.warn_violations);
         reject_violations.extend(outcome.reject_violations);
+        reject_outside_focus |= outcome.reject_outside_focus;
     }
     if let (Some(cache), Some(policy)) = (inline_cache, &inline_policy) {
         // Value-set facts the bundle carries beside its shapes (e.g.
@@ -1775,6 +1777,7 @@ pub(crate) async fn apply_shacl_policy_to_staged_view(
         .await?;
         warn_violations.extend(outcome.warn_violations);
         reject_violations.extend(outcome.reject_violations);
+        reject_outside_focus |= outcome.reject_outside_focus;
     }
 
     // 7. Apply per-graph mode: warn violations log, reject violations fail.
@@ -1796,13 +1799,7 @@ pub(crate) async fn apply_shacl_policy_to_staged_view(
         // A write may invalidate a configured dependent graph the writer cannot
         // read. Validation is authoritative, but its report grants no read
         // authority over untouched targets or their values.
-        if reject_violations.iter().any(|r| {
-            !r.graph_id
-                .zip(r.focus_node.as_sid())
-                .is_some_and(|(g, focus)| {
-                    fluree_db_transact::stage::is_staged_shacl_focus(view, g, focus)
-                })
-        }) {
+        if reject_outside_focus {
             return Err(fluree_db_transact::TransactError::ShaclViolation(
                 fluree_db_transact::ShaclViolations::new(
                     "SHACL validation failed outside the transaction focus".to_owned(),

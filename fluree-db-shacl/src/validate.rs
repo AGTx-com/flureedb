@@ -27,6 +27,16 @@ use parking_lot::Mutex;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
+/// The subject of a virtual `rdf:reifies` triple is the subject of the
+/// attachment's stored `f:reifiesSubject` fact in the same graph.
+fn subjects_of_predicate(predicate: Sid) -> Sid {
+    if predicate.namespace_code == RDF && predicate.name_str() == "reifies" {
+        fluree_db_core::namespaces::reifies_subject_sid().clone()
+    } else {
+        predicate
+    }
+}
+
 /// Per-transaction memo for `sh:class` value-membership verdicts.
 ///
 /// Keyed by `(value node, expected class, focus data graph)`. The engine that
@@ -445,7 +455,10 @@ impl ShaclEngine {
                     .range(
                         IndexType::Spot,
                         RangeTest::Eq,
-                        RangeMatch::subject_predicate(focus_node.clone(), probe),
+                        RangeMatch::subject_predicate(
+                            focus_node.clone(),
+                            subjects_of_predicate(probe),
+                        ),
                     )
                     .await?;
                 if !flakes.is_empty() {
@@ -845,7 +858,11 @@ async fn get_focus_nodes(
                 // Subjects of the predicate — or of any RDFS subproperty.
                 for pred in crate::path::with_subproperties(predicate, hierarchy) {
                     let flakes = db
-                        .range(IndexType::Psot, RangeTest::Eq, RangeMatch::predicate(pred))
+                        .range(
+                            IndexType::Psot,
+                            RangeTest::Eq,
+                            RangeMatch::predicate(subjects_of_predicate(pred)),
+                        )
                         .await?;
                     for flake in flakes {
                         focus_nodes.push(flake.s.clone());
