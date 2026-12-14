@@ -57,6 +57,29 @@ use rustc_hash::FxHashMap;
 use std::collections::HashMap;
 use std::sync::Arc;
 
+/// Charge annotation work before visiting a candidate or retaining a row.
+/// These loops can fan out without another child scan or await boundary.
+#[inline]
+pub(crate) fn charge_work(ctx: &ExecutionContext<'_>, rows: u64) -> Result<()> {
+    charge_micro(
+        ctx,
+        rows * fluree_db_core::tracking::schedule::PER_ROW_MICRO_FUEL,
+    )
+}
+
+fn charge_micro(ctx: &ExecutionContext<'_>, micro_fuel: u64) -> Result<()> {
+    ctx.check_cancelled()?;
+    ctx.tracker.consume_fuel(micro_fuel)?;
+    Ok(())
+}
+
+fn arena_read_error(context: &str, error: QueryError) -> QueryError {
+    match error {
+        QueryError::Core(error) => QueryError::execution(format!("{context}: {error}")),
+        error => error,
+    }
+}
+
 /// The recognized `[base edge + 3 f:reifies* + body]` shape, decomposed
 /// into what the probe operator and its surrounding plan need.
 pub(crate) struct AnnotationEdgeShape {
@@ -489,23 +512,34 @@ impl AnnotationSidecarMaps {
         subj_pairs: Vec<(Sid, Sid)>,
         pred_pairs: Vec<(Sid, Sid)>,
         obj_pairs: Vec<(Sid, GroupKeyOwned)>,
-    ) -> Self {
+        ctx: &ExecutionContext<'_>,
+    ) -> Result<Self> {
         let mut ann_subjs: HashMap<Sid, Vec<Sid>> = HashMap::new();
         for (ann, s) in subj_pairs {
+            ctx.check_cancelled()?;
             ann_subjs.entry(ann).or_default().push(s);
         }
         let mut ann_preds: HashMap<Sid, Vec<Sid>> = HashMap::new();
         for (ann, p) in pred_pairs {
+            ctx.check_cancelled()?;
             ann_preds.entry(ann).or_default().push(p);
         }
         let mut edge_to_anns: HashMap<Sid, HashMap<Sid, HashMap<GroupKeyOwned, Vec<Sid>>>> =
             HashMap::new();
         for (ann, o) in obj_pairs {
+            ctx.check_cancelled()?;
             let (Some(subjs), Some(preds)) = (ann_subjs.get(&ann), ann_preds.get(&ann)) else {
                 continue;
             };
+            // The object scan already paid for one combination. Only the
+            // additional Cartesian outputs add work beyond that input row.
+            let extra = (subjs.len() as u64)
+                .saturating_mul(preds.len() as u64)
+                .saturating_sub(1);
+            charge_work(ctx, extra)?;
             for s in subjs {
                 for p in preds {
+                    ctx.check_cancelled()?;
                     edge_to_anns
                         .entry(s.clone())
                         .or_default()
@@ -517,7 +551,7 @@ impl AnnotationSidecarMaps {
                 }
             }
         }
-        Self { edge_to_anns }
+        Ok(Self { edge_to_anns })
     }
 
     /// Drain the three reifies triples and build the lookup map.
@@ -533,7 +567,7 @@ impl AnnotationSidecarMaps {
         let subj_pairs = drain_pairs(r_subj, stats.clone(), planning, ctx, view).await?;
         let pred_pairs = drain_pairs(r_pred, stats.clone(), planning, ctx, view).await?;
         let obj_pairs = drain_object_keys(r_obj, stats, planning, ctx, view).await?;
-        Ok(Self::from_slot_pairs(subj_pairs, pred_pairs, obj_pairs))
+        Self::from_slot_pairs(subj_pairs, pred_pairs, obj_pairs, ctx)
     }
 
     /// The drained maps for this shape, built once per execution context and
@@ -729,6 +763,7 @@ async fn drain_pairs(
     while let Some(batch) = op.next_batch(ctx).await? {
         ctx.check_cancelled()?;
         for r in 0..batch.len() {
+            ctx.check_cancelled()?;
             let Some(ann) = batch
                 .get(r, ann_v)
                 .map(|b| binding_sid(b, view))
@@ -796,6 +831,7 @@ async fn drain_object_keys(
     while let Some(batch) = op.next_batch(ctx).await? {
         ctx.check_cancelled()?;
         for r in 0..batch.len() {
+            ctx.check_cancelled()?;
             let Some(ann) = batch
                 .get(r, ann_v)
                 .map(|b| binding_sid(b, view))
@@ -850,9 +886,19 @@ impl Operator for AnnotationEdgeProbeOperator {
         if self.state != OperatorState::Open {
             return Ok(None);
         }
-        if !self.probed {
-            self.probe_all(ctx).await?;
-            self.probed = true;
+        let result = async {
+            ctx.check_cancelled()?;
+            if !self.probed {
+                self.probe_all(ctx).await?;
+                self.probed = true;
+            }
+            Ok::<_, QueryError>(())
+        }
+        .await;
+        if let Err(error) = result {
+            self.close();
+            self.state = OperatorState::Exhausted;
+            return Err(error);
         }
         let out = self.drain_chunk();
         if out.is_none() {
@@ -904,6 +950,7 @@ impl AnnotationEdgeProbeOperator {
                 continue;
             }
             for row in 0..batch.len() {
+                ctx.check_cancelled()?;
                 let mut rb = Vec::with_capacity(parent_schema_len);
                 for var in self.child.schema() {
                     rb.push(batch.get(row, *var).cloned().unwrap_or(Binding::Unbound));
@@ -925,15 +972,25 @@ impl AnnotationEdgeProbeOperator {
         };
         let anns_per_edge = {
             let reader = AnnotationArenaReader::new(root, store.as_ref());
-            reader
-                .current_annotations_batch(&edges, self.as_of_t)
-                .await
-                .map_err(|e| {
-                    QueryError::execution(format!("annotation forward arena probe: {e}"))
-                })?
+            let mut annotations = Vec::new();
+            // Bound the sort interval while reusing decoded branches/leaves.
+            for chunk in edges.chunks(PROBE_OUTPUT_CHUNK) {
+                annotations.extend(
+                    reader
+                        .current_annotations_batch_with_budget(chunk, self.as_of_t, |units| {
+                            charge_micro(ctx, units)
+                        })
+                        .await
+                        .map_err(|error| {
+                            arena_read_error("annotation forward arena probe", error)
+                        })?,
+                );
+            }
+            annotations
         };
 
         for (i, rb) in saved_rows.into_iter().enumerate() {
+            ctx.check_cancelled()?;
             let Some(edge_idx) = edge_of_row[i] else {
                 continue;
             };
@@ -942,6 +999,7 @@ impl AnnotationEdgeProbeOperator {
                 // Fan out: one output row per live reifier.
                 None => {
                     for ann in anns {
+                        charge_work(ctx, 1)?;
                         let mut row = rb.clone();
                         row.push(Binding::sid(ann.clone()));
                         self.result_buffer.push(row);
@@ -962,7 +1020,9 @@ impl AnnotationEdgeProbeOperator {
                         },
                     };
                     for ann in anns {
-                        if bound.as_ref().is_some_and(|t| t != ann) {
+                        let matches = bound.as_ref().is_none_or(|t| t == ann);
+                        charge_work(ctx, u64::from(matches))?;
+                        if !matches {
                             continue;
                         }
                         let mut row = rb.clone();
@@ -1127,6 +1187,7 @@ impl HashAnnotationEdgeProbeOperator {
         while let Some(batch) = op.next_batch(ctx).await? {
             ctx.check_cancelled()?;
             for row in 0..batch.len() {
+                ctx.check_cancelled()?;
                 let (s_key, s_b) = match &self.s_pos {
                     EdgePos::Const(sid) => (
                         binding_to_group_key_normalized(&Binding::sid(sid.clone()), dicts, view)?,
@@ -1244,6 +1305,7 @@ impl HashAnnotationEdgeProbeOperator {
                 continue;
             }
             for row in 0..batch.len() {
+                ctx.check_cancelled()?;
                 match &self.s_pos {
                     EdgePos::Const(sid) => {
                         driving.insert(binding_to_group_key_normalized(
@@ -1315,6 +1377,7 @@ impl HashAnnotationEdgeProbeOperator {
         for batch in std::mem::take(&mut child_batches) {
             ctx.check_cancelled()?;
             for row in 0..batch.len() {
+                ctx.check_cancelled()?;
                 // A child-bound var position constrains the join like the
                 // per-row substitution it replaces: the edge must carry the
                 // SAME value there. Unbound positions are free — the edge
@@ -1346,11 +1409,21 @@ impl HashAnnotationEdgeProbeOperator {
                     },
                 };
                 let o_key = row_key(&self.o_pos)?;
-                let row_edges: Vec<&SweptEdge> = match &s_key {
-                    // Unbound driving subject: every swept edge is a candidate.
-                    None => edges.values().flatten().collect(),
-                    Some(k) => edges.get(k).map(|v| v.iter().collect()).unwrap_or_default(),
+                // Stream candidates: an unbound subject must not allocate
+                // another vector of the whole sweep for every driving row.
+                let matching_edges = s_key.as_ref().and_then(|k| edges.get(k));
+                let candidate_count = if s_key.is_none() {
+                    swept
+                } else {
+                    matching_edges.map_or(0, Vec::len)
                 };
+                let row_edges = s_key
+                    .is_none()
+                    .then(|| edges.values())
+                    .into_iter()
+                    .flatten()
+                    .flatten()
+                    .chain(matching_edges.into_iter().flatten());
                 // A pre-bound reifier var (nested reifier patterns bind
                 // `?t` upstream: `?t :p :z . << ?s ?p ?o ~ ?t >>`) is a
                 // JOIN key like any other position — candidates must
@@ -1369,7 +1442,9 @@ impl HashAnnotationEdgeProbeOperator {
                         None => continue,
                     },
                 };
+                charge_work(ctx, candidate_count as u64)?;
                 for edge in row_edges {
+                    ctx.check_cancelled()?;
                     if p_bound_sid.as_ref().is_some_and(|ps| *ps != edge.p_sid) {
                         continue;
                     }
@@ -1377,10 +1452,11 @@ impl HashAnnotationEdgeProbeOperator {
                         continue;
                     }
                     for ann in maps.anns_for(&edge.s_sid, &edge.p_sid, &edge.o_key) {
-                        if bound_ann.as_ref().is_some_and(|t| t != ann) {
-                            continue;
+                        let matches = bound_ann.as_ref().is_none_or(|t| t == ann);
+                        charge_work(ctx, 1 + u64::from(matches))?;
+                        if matches {
+                            self.emit_row(&batch, row, edge, ann);
                         }
-                        self.emit_row(&batch, row, edge, ann);
                     }
                 }
             }
@@ -1425,6 +1501,7 @@ impl HashAnnotationEdgeProbeOperator {
         while let Some(batch) = op.next_batch(ctx).await? {
             ctx.check_cancelled()?;
             for row in 0..batch.len() {
+                ctx.check_cancelled()?;
                 let rb: Vec<Binding> = self
                     .schema
                     .iter()
@@ -1481,9 +1558,19 @@ impl Operator for HashAnnotationEdgeProbeOperator {
         if self.state != OperatorState::Open {
             return Ok(None);
         }
-        if !self.probed {
-            self.probe_all(ctx).await?;
-            self.probed = true;
+        let result = async {
+            ctx.check_cancelled()?;
+            if !self.probed {
+                self.probe_all(ctx).await?;
+                self.probed = true;
+            }
+            Ok::<_, QueryError>(())
+        }
+        .await;
+        if let Err(error) = result {
+            self.close();
+            self.state = OperatorState::Exhausted;
+            return Err(error);
         }
         let out = self.drain_chunk();
         if out.is_none() {
@@ -1651,7 +1738,13 @@ impl AnnotationEnumerateOperator {
         }
     }
 
-    fn emit(&mut self, edge: &EdgeKey, ann: &Sid, dicts: Dicts<'_>) {
+    fn emit(
+        &mut self,
+        edge: &EdgeKey,
+        ann: &Sid,
+        dicts: Dicts<'_>,
+        ctx: &ExecutionContext<'_>,
+    ) -> Result<()> {
         let s_b = Self::memoized_ref_binding(&mut self.ref_ids, &edge.s, dicts);
         let p_b = match self.p_pos {
             EdgePos::Var(_) => Some(match self.pred_ids.get(&edge.p) {
@@ -1664,6 +1757,7 @@ impl AnnotationEnumerateOperator {
         let ann_b = Self::ref_binding(ann, dicts);
         let child_rows = self.child_rows.as_deref().unwrap_or(&[]);
         for child_row in child_rows {
+            charge_work(ctx, 1)?;
             let mut row: Vec<Binding> = Vec::with_capacity(self.schema.len());
             row.extend(child_row.iter().cloned());
             row.push(s_b.clone());
@@ -1674,6 +1768,7 @@ impl AnnotationEnumerateOperator {
             row.push(ann_b.clone());
             self.result_buffer.push(row);
         }
+        Ok(())
     }
 
     /// Emit up to [`PROBE_OUTPUT_CHUNK`] buffered output rows as one batch.
@@ -1693,46 +1788,14 @@ impl AnnotationEnumerateOperator {
         self.buffer_pos = end;
         Batch::new(self.schema.clone(), columns).ok()
     }
-}
 
-#[async_trait]
-impl Operator for AnnotationEnumerateOperator {
-    fn schema(&self) -> &[VarId] {
-        &self.schema
-    }
-
-    async fn open(&mut self, ctx: &ExecutionContext<'_>) -> Result<()> {
-        self.root = ctx.active_snapshot.annotation_index.clone();
-        self.store = ctx.active_snapshot.content_store.clone();
-        self.as_of_t = ctx.to_t;
-        self.pred_ids = ctx
-            .term_view()
-            .map(|view| {
-                view.store()
-                    .p_sid_table()
-                    .iter()
-                    .enumerate()
-                    .map(|(i, sid)| (sid.clone(), i as u32))
-                    .collect()
-            })
-            .unwrap_or_default();
-        self.child.open(ctx).await?;
-        self.state = OperatorState::Open;
-        self.child_rows = None;
-        self.leaves = None;
-        self.result_buffer.clear();
-        self.buffer_pos = 0;
-        Ok(())
-    }
-
-    async fn next_batch(&mut self, ctx: &ExecutionContext<'_>) -> Result<Option<Batch>> {
-        if self.state != OperatorState::Open {
-            return Ok(None);
-        }
+    async fn next_batch_inner(&mut self, ctx: &ExecutionContext<'_>) -> Result<Option<Batch>> {
+        ctx.check_cancelled()?;
         if self.child_rows.is_none() {
             let mut rows: Vec<Vec<Binding>> = Vec::new();
             while let Some(batch) = self.child.next_batch(ctx).await? {
                 for row in 0..batch.len() {
+                    ctx.check_cancelled()?;
                     rows.push(
                         self.child
                             .schema()
@@ -1758,10 +1821,15 @@ impl Operator for AnnotationEnumerateOperator {
             // encodes below and the batched probes above walk the subject
             // dictionary and PSOT sequentially instead of at random.
             let entries = AnnotationArenaReader::new(root, store.as_ref())
-                .reverse_leaf_entries()
+                .reverse_leaf_entries_with_budget(|units| charge_micro(ctx, units))
                 .await
-                .map_err(|e| QueryError::execution(format!("annotation arena walk: {e}")))?;
-            self.leaves = Some(entries.into_iter().map(|e| e.leaf_cid).collect());
+                .map_err(|error| arena_read_error("annotation arena walk", error))?;
+            let mut leaves = std::collections::VecDeque::new();
+            for entry in entries {
+                ctx.check_cancelled()?;
+                leaves.push_back(entry.leaf_cid);
+            }
+            self.leaves = Some(leaves);
         }
         let view = ctx
             .one_graph_view()
@@ -1788,11 +1856,16 @@ impl Operator for AnnotationEnumerateOperator {
                     return Ok(None);
                 };
                 AnnotationArenaReader::new(root, store.as_ref())
-                    .live_pairs_in_reverse_leaf(&cid, self.as_of_t)
+                    .live_pairs_in_reverse_leaf_with_budget(&cid, self.as_of_t, |units| {
+                        charge_micro(ctx, units)
+                    })
                     .await
-                    .map_err(|e| QueryError::execution(format!("annotation arena walk: {e}")))?
+                    .map_err(|error| arena_read_error("annotation arena walk", error))?
             };
             for (edge, ann) in &pairs {
+                // The reader already charged this live pair, including pairs
+                // rejected below. Only emitted fanout rows add another charge.
+                ctx.check_cancelled()?;
                 if edge.g.is_some() {
                     continue;
                 }
@@ -1801,7 +1874,48 @@ impl Operator for AnnotationEnumerateOperator {
                         continue;
                     }
                 }
-                self.emit(edge, ann, dicts);
+                self.emit(edge, ann, dicts, ctx)?;
+            }
+        }
+    }
+}
+
+#[async_trait]
+impl Operator for AnnotationEnumerateOperator {
+    fn schema(&self) -> &[VarId] {
+        &self.schema
+    }
+
+    async fn open(&mut self, ctx: &ExecutionContext<'_>) -> Result<()> {
+        self.root = ctx.active_snapshot.annotation_index.clone();
+        self.store = ctx.active_snapshot.content_store.clone();
+        self.as_of_t = ctx.to_t;
+        self.pred_ids.clear();
+        if let Some(view) = ctx.term_view() {
+            for (i, sid) in view.store().p_sid_table().iter().enumerate() {
+                charge_work(ctx, 1)?;
+                self.pred_ids.insert(sid.clone(), i as u32);
+            }
+        }
+        self.child.open(ctx).await?;
+        self.state = OperatorState::Open;
+        self.child_rows = None;
+        self.leaves = None;
+        self.result_buffer.clear();
+        self.buffer_pos = 0;
+        Ok(())
+    }
+
+    async fn next_batch(&mut self, ctx: &ExecutionContext<'_>) -> Result<Option<Batch>> {
+        if self.state != OperatorState::Open {
+            return Ok(None);
+        }
+        match self.next_batch_inner(ctx).await {
+            Ok(batch) => Ok(batch),
+            Err(error) => {
+                self.close();
+                self.state = OperatorState::Exhausted;
+                Err(error)
             }
         }
     }
@@ -1979,11 +2093,16 @@ mod tests {
         };
         let o1 = ok(&Sid::new(3, "o1"));
         let o2 = ok(&Sid::new(3, "o2"));
+        let snapshot = fluree_db_core::LedgerSnapshot::genesis("annotation-test:main");
+        let vars = crate::var_registry::VarRegistry::new();
+        let ctx = ExecutionContext::new(&snapshot, &vars);
         let maps = AnnotationSidecarMaps::from_slot_pairs(
             vec![(ann.clone(), s.clone())],
             vec![(ann.clone(), p1.clone()), (ann.clone(), p2.clone())],
             vec![(ann.clone(), o1.clone()), (ann.clone(), o2.clone())],
-        );
+            &ctx,
+        )
+        .unwrap();
 
         assert_eq!(maps.anns_for(&s, &p1, &o1), std::slice::from_ref(&ann));
         assert_eq!(maps.anns_for(&s, &p2, &o2), std::slice::from_ref(&ann));
@@ -2004,11 +2123,16 @@ mod tests {
                 .expect("a Sid keys")
         };
         let (o1, o2) = (ok(&Sid::new(3, "o1")), ok(&Sid::new(3, "o2")));
+        let snapshot = fluree_db_core::LedgerSnapshot::genesis("annotation-test:main");
+        let vars = crate::var_registry::VarRegistry::new();
+        let ctx = ExecutionContext::new(&snapshot, &vars);
         let maps = AnnotationSidecarMaps::from_slot_pairs(
             vec![(a1.clone(), s.clone()), (a2.clone(), s.clone())],
             vec![(a1.clone(), p.clone()), (a2.clone(), p.clone())],
             vec![(a1.clone(), o1.clone()), (a2.clone(), o2.clone())],
-        );
+            &ctx,
+        )
+        .unwrap();
         assert_eq!(maps.anns_for(&s, &p, &o1), [a1]);
         assert_eq!(maps.anns_for(&s, &p, &o2), [a2]);
     }
@@ -2085,5 +2209,282 @@ mod tests {
             tagged != knows,
             "a language-tag constraint narrows the object drain to one language"
         );
+    }
+}
+
+#[cfg(test)]
+mod fuel_tests {
+    use super::*;
+    use crate::seed::EmptyOperator;
+    use crate::var_registry::VarRegistry;
+    use fluree_db_core::{LedgerSnapshot, QueryCancellation};
+
+    #[tokio::test]
+    async fn cancelled_arena_probe_does_not_return_buffered_rows() {
+        let snapshot = LedgerSnapshot::genesis("annotation-fuel:main");
+        let vars = VarRegistry::new();
+        let cancellation = QueryCancellation::new();
+        let ctx = ExecutionContext::new(&snapshot, &vars).with_cancellation(cancellation.clone());
+        let mut op = AnnotationEdgeProbeOperator::new(
+            Box::new(EmptyOperator::new()),
+            VarId(0),
+            EdgePos::Const(Sid::new(100, "s")),
+            EdgePos::Const(Sid::new(100, "p")),
+            EdgePos::Const(Sid::new(100, "o")),
+        );
+        op.open(&ctx).await.unwrap();
+        op.probed = true;
+        op.result_buffer
+            .push(vec![Binding::sid(Sid::new(100, "ann"))]);
+        cancellation.cancel();
+        assert!(matches!(
+            op.next_batch(&ctx).await,
+            Err(QueryError::Cancelled { .. })
+        ));
+        let retry_ctx = ExecutionContext::new(&snapshot, &vars);
+        assert!(
+            op.next_batch(&retry_ctx).await.unwrap().is_none(),
+            "failed probe must not expose buffered rows on retry"
+        );
+        assert!(op.result_buffer.is_empty());
+    }
+
+    #[test]
+    fn arena_storage_errors_keep_context_and_budget_errors_keep_their_type() {
+        let error = arena_read_error(
+            "annotation forward arena probe",
+            fluree_db_core::Error::storage("missing leaf").into(),
+        );
+        assert!(error
+            .to_string()
+            .contains("annotation forward arena probe: Storage error: missing leaf"));
+        let snapshot = LedgerSnapshot::genesis("annotation-fuel:main");
+        let vars = VarRegistry::new();
+        let cancellation = QueryCancellation::new();
+        cancellation.cancel();
+        let ctx = ExecutionContext::new(&snapshot, &vars).with_cancellation(cancellation);
+        let error = arena_read_error(
+            "annotation forward arena probe",
+            charge_work(&ctx, 1).unwrap_err(),
+        );
+        assert!(matches!(error, QueryError::Cancelled { .. }));
+        let tracker =
+            fluree_db_core::tracking::Tracker::new(fluree_db_core::tracking::TrackingOptions {
+                track_fuel: true,
+                max_fuel: Some(1),
+                ..Default::default()
+            });
+        let ctx = ExecutionContext::new(&snapshot, &vars).with_tracker(tracker);
+        let error = arena_read_error(
+            "annotation forward arena probe",
+            charge_work(&ctx, 2).unwrap_err(),
+        );
+        assert!(matches!(error, QueryError::FuelLimitExceeded(_)));
+    }
+
+    struct FuelFailure;
+
+    #[async_trait]
+    impl Operator for FuelFailure {
+        fn schema(&self) -> &[VarId] {
+            &[]
+        }
+        async fn open(&mut self, _: &ExecutionContext<'_>) -> Result<()> {
+            Ok(())
+        }
+        async fn next_batch(&mut self, ctx: &ExecutionContext<'_>) -> Result<Option<Batch>> {
+            charge_work(ctx, 2)?;
+            unreachable!("test tracker has a one-micro-fuel limit")
+        }
+        fn close(&mut self) {}
+    }
+
+    #[tokio::test]
+    async fn failed_probes_discard_partial_rows_and_are_terminal() {
+        use fluree_db_core::tracking::{Tracker, TrackingOptions};
+        let snapshot = LedgerSnapshot::genesis("annotation-fuel:main");
+        let vars = VarRegistry::new();
+        let base = TriplePattern::new(
+            Ref::Var(VarId(1)),
+            Ref::Sid(Sid::new(100, "edge")),
+            Term::Var(VarId(2)),
+        );
+        let mut forward = AnnotationEdgeProbeOperator::new(
+            Box::new(FuelFailure),
+            VarId(0),
+            EdgePos::Var(VarId(1)),
+            EdgePos::Const(Sid::new(100, "edge")),
+            EdgePos::Var(VarId(2)),
+        );
+        let mut hash = HashAnnotationEdgeProbeOperator::new(
+            Box::new(FuelFailure),
+            base.clone(),
+            VarId(0),
+            EdgePos::Var(VarId(1)),
+            EdgePos::Const(Sid::new(100, "edge")),
+            EdgePos::Var(VarId(2)),
+            base.clone(),
+            base.clone(),
+            base,
+            None,
+            PlanningContext::default(),
+        );
+        let retry_ctx = ExecutionContext::new(&snapshot, &vars);
+        forward.open(&retry_ctx).await.unwrap();
+        hash.open(&retry_ctx).await.unwrap();
+        forward
+            .result_buffer
+            .push(vec![Binding::sid(Sid::new(100, "partial"))]);
+        hash.result_buffer
+            .push(vec![Binding::sid(Sid::new(100, "partial"))]);
+        for op in [
+            &mut forward as &mut dyn Operator,
+            &mut hash as &mut dyn Operator,
+        ] {
+            let tracker = Tracker::new(TrackingOptions {
+                track_fuel: true,
+                max_fuel: Some(1),
+                ..Default::default()
+            });
+            let ctx = ExecutionContext::new(&snapshot, &vars).with_tracker(tracker);
+            assert!(matches!(
+                op.next_batch(&ctx).await,
+                Err(QueryError::FuelLimitExceeded(_))
+            ));
+            assert!(op.next_batch(&retry_ctx).await.unwrap().is_none());
+        }
+        assert!(forward.result_buffer.is_empty());
+        assert!(hash.result_buffer.is_empty());
+    }
+
+    #[tokio::test]
+    async fn reverse_probe_failure_mid_leaf_discards_rows_and_is_terminal() {
+        use fluree_db_binary_index::annotation_arena::{
+            AnnotationReverseLeaf, AnnotationReverseRow,
+        };
+        use fluree_db_core::storage::MemoryContentStore;
+        use fluree_db_core::tracking::{Tracker, TrackingOptions};
+        use fluree_db_core::ContentKind;
+        let snapshot = LedgerSnapshot::genesis("annotation-fuel:main");
+        let vars = VarRegistry::new();
+        let tracker = Tracker::new(TrackingOptions {
+            track_fuel: true,
+            max_fuel: Some(17),
+            ..Default::default()
+        });
+        let ctx = ExecutionContext::new(&snapshot, &vars).with_tracker(tracker);
+        let store = Arc::new(MemoryContentStore::new());
+        let edge = EdgeKey {
+            g: None,
+            s: Sid::new(100, "s"),
+            p: Sid::new(100, "p"),
+            o: FlakeValue::Ref(Sid::new(100, "o")),
+            dt: id_datatype_sid(),
+            lang: None,
+            list_i: None,
+        };
+        let leaf = AnnotationReverseLeaf {
+            rows: (0..2)
+                .map(|i| AnnotationReverseRow {
+                    ann: Sid::new(100, format!("ann{i}")),
+                    edge: edge.clone(),
+                    t: 0,
+                    op: true,
+                })
+                .collect(),
+        };
+        let cid = store
+            .put(ContentKind::AnnotationReverseLeaf, &leaf.encode())
+            .await
+            .unwrap();
+        let mut op = AnnotationEnumerateOperator::new(
+            Box::new(EmptyOperator::new()),
+            VarId(0),
+            VarId(1),
+            EdgePos::Const(edge.p.clone()),
+            VarId(2),
+            None,
+        );
+        op.open(&ctx).await.unwrap();
+        op.root = Some(AnnotationIndexRoot {
+            version: 1,
+            max_t: 0,
+            forward_branch_cid: cid.clone(),
+            reverse_branch_cid: cid.clone(),
+            stats: Default::default(),
+        });
+        op.store = Some(store);
+        // Start at a known leaf with three input rows. Reading two live pairs
+        // costs 14 micro-fuel; the remaining budget stops output mid-leaf.
+        op.leaves = Some(std::collections::VecDeque::from([cid]));
+        op.child_rows = Some(vec![vec![]; 3]);
+        assert!(matches!(
+            op.next_batch(&ctx).await,
+            Err(QueryError::FuelLimitExceeded(_))
+        ));
+        assert!(
+            op.result_buffer.is_empty(),
+            "partial leaf output must be discarded"
+        );
+        let retry = ExecutionContext::new(&snapshot, &vars);
+        assert!(op.next_batch(&retry).await.unwrap().is_none());
+        assert!(op.child_rows.is_none());
+        assert!(op.leaves.is_none());
+    }
+
+    #[test]
+    fn sidecar_cross_product_enforces_fuel_before_allocating_all_entries() {
+        use fluree_db_core::tracking::{Tracker, TrackingOptions};
+        let snapshot = LedgerSnapshot::genesis("annotation-fuel:main");
+        let vars = VarRegistry::new();
+        let tracker = Tracker::new(TrackingOptions {
+            track_fuel: true,
+            max_fuel: Some(1000),
+            ..Default::default()
+        });
+        let ctx = ExecutionContext::new(&snapshot, &vars).with_tracker(tracker.clone());
+        let ann = Sid::new(100, "ann");
+        let pairs: Vec<_> = (0..64)
+            .map(|i| (ann.clone(), Sid::new(100, format!("s{i}"))))
+            .collect();
+        let objects = pairs
+            .iter()
+            .map(|(a, s)| {
+                (
+                    a.clone(),
+                    binding_to_group_key_normalized(&Binding::sid(s.clone()), None, None).unwrap(),
+                )
+            })
+            .collect();
+        let result = AnnotationSidecarMaps::from_slot_pairs(pairs.clone(), pairs, objects, &ctx);
+        assert!(matches!(result, Err(QueryError::FuelLimitExceeded(_))));
+        assert_eq!(tracker.current_micro_fuel(), Some(4095));
+    }
+
+    #[test]
+    fn sidecar_budget_charges_expansion_not_already_scanned_inputs() {
+        use fluree_db_core::tracking::{Tracker, TrackingOptions};
+        let snapshot = LedgerSnapshot::genesis("annotation-fuel:main");
+        let vars = VarRegistry::new();
+        let tracker = Tracker::new(TrackingOptions {
+            track_fuel: true,
+            ..Default::default()
+        });
+        let ctx = ExecutionContext::new(&snapshot, &vars).with_tracker(tracker.clone());
+        let ann = Sid::new(100, "ann");
+        let subject = Sid::new(100, "subject");
+        let predicate = Sid::new(100, "edge");
+        let object =
+            binding_to_group_key_normalized(&Binding::sid(Sid::new(100, "object")), None, None)
+                .unwrap();
+        let maps = AnnotationSidecarMaps::from_slot_pairs(
+            vec![(ann.clone(), subject.clone())],
+            vec![(ann.clone(), predicate.clone())],
+            vec![(ann, object.clone())],
+            &ctx,
+        )
+        .unwrap();
+        assert_eq!(maps.anns_for(&subject, &predicate, &object).len(), 1);
+        assert_eq!(tracker.current_micro_fuel(), Some(0));
     }
 }
