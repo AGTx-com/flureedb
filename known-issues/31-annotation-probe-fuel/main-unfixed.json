@@ -1,0 +1,30 @@
+{
+  "source": "main 73f67d5",
+  "profile": "dev, debug info disabled",
+  "runs": [
+    {
+      "edges": 256,
+      "driving_rows": 256,
+      "candidate_visits": 65536,
+      "buffered_rows": 65536,
+      "fuel": 2.025,
+      "elapsed_ms": 97
+    },
+    {
+      "edges": 512,
+      "driving_rows": 512,
+      "candidate_visits": 262144,
+      "buffered_rows": 262144,
+      "fuel": 3.049,
+      "elapsed_ms": 322
+    },
+    {
+      "edges": 1024,
+      "driving_rows": 1024,
+      "candidate_visits": 1048576,
+      "buffered_rows": 1048576,
+      "fuel": 5.097,
+      "elapsed_ms": 1293
+    }
+  ]
+}

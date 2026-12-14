@@ -86,6 +86,12 @@ Cost ladder (per event):
 | Row matched by a nested-loop join's own leaflet scan (subject-driven and object-driven lanes) | 0.001 |
 | Overlay/novelty row materialized | 0.001 |
 | Edge a property path reads while traversing, and row a property path emits | 0.001 each |
+| Additional annotation sidecar combination beyond the scanned object row: `max(subjects × predicates − 1, 0)` per object pair | 0.001 each |
+| Annotation hash edge / reifier candidate, or OPTIONAL edge lookup / reifier candidate | 0.001 each |
+| Annotation probe output row buffered (all lanes) | 0.001 |
+| Annotation reverse-enumeration predicate lookup table entry built | 0.001 |
+| Annotation arena probe key / branch entry / history event visited, and live pair buffered (including history that emits no live pair) | 0.001 each |
+| Annotation arena branch touched, or distinct covering leaf touched per reader call (independent of cache warmth) | 0.010 |
 | History row scanned (base + in-range sidecar rows) | 0.001 |
 | R2RML row emitted (Iceberg/Parquet) | 0.001 |
 | Transaction commit baseline (once per commit, including each bulk-import chunk) | 10.000 |
@@ -102,7 +108,7 @@ Cost ladder (per event):
 
 Cheap operations (comparisons, arithmetic, type checks, simple string ops, datetime extraction, etc.) cost zero — instrumentation overhead would dwarf the actual cost.
 
-The **query floor** guarantees every fuel-tracked query reports at least `1.000` fuel: a query touching no persisted data still costs the floor, and a query that errors during parsing/planning still reports it. I/O "touches" cost `0.010` each and emitted rows `0.001` each, so a scan-dominated query reports roughly `1.000 + 0.001 × rows emitted + 0.010 × (leaflet/dict touches)`. Rows the encoded prefilters drop *inside* the cursor are never emitted and are not charged — their per-row cost is nanoseconds, and the leaflet touch already prices the I/O. Row charges are applied once per batch at existing cancellation boundaries, never per iteration inside fused merge loops (hot-loop purity). The fuel schedule above is defined in one place — `fluree-db-core/src/tracking.rs` (`tracking::schedule`).
+The **query floor** guarantees every fuel-tracked query reports at least `1.000` fuel: a query touching no persisted data still costs the floor, and a query that errors during parsing/planning still reports it. I/O "touches" cost `0.010` each and emitted rows `0.001` each, so a scan-dominated query reports roughly `1.000 + 0.001 × rows emitted + 0.010 × (leaflet/dict touches)`. Rows the encoded prefilters drop *inside* the cursor are never emitted and are not charged — their per-row cost is nanoseconds, and the leaflet touch already prices the I/O. Scan row charges are applied once per batch at existing cancellation boundaries, never per iteration inside fused merge loops (hot-loop purity). Annotation probes additionally charge their own expansion, candidate and buffering work (known candidate-list lengths are charged together): these can multiply rows without another scan boundary. They check cancellation there too; rejected candidates still cost fuel. One-for-one copies of scan rows, driving rows, and generic-join output are not charged again. The shared sidecar pays only for combinations beyond the scanned object row when built; ordinary single-target reifiers add no expansion charge. Arena readers charge live pairs once, including rejected pairs; their operators charge only buffered outputs, without another candidate visit. Hash and OPTIONAL probes charge their own candidate visits. Arena key sorts run in bounded probe chunks that seek past earlier leaves; each key is charged once, and each distinct covering leaf once per call, including on a warm cache; individual index reads and decodes remain atomic. Fuel limits bound accumulated annotation work and retained row counts, not wall-clock time or bytes per value. Without a fuel limit, these operators can still buffer the full result. The fuel schedule above is defined in one place — `fluree-db-core/src/tracking.rs` (`tracking::schedule`).
 
 #### Graph-crawl projection: materialization fuel scales with selected predicates
 

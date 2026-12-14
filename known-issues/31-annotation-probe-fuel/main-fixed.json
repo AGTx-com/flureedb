@@ -1,0 +1,72 @@
+{
+  "source": "main 73f67d5 plus fix, commit pending",
+  "profile": "dev, debug info disabled",
+  "runs": [
+    {
+      "edges": 256,
+      "driving_rows": 256,
+      "candidate_visits": 65536,
+      "buffered_rows": 65536,
+      "fuel": 198.633,
+      "elapsed_ms": 87
+    },
+    {
+      "edges": 512,
+      "driving_rows": 512,
+      "candidate_visits": 262144,
+      "buffered_rows": 262144,
+      "fuel": 789.481,
+      "elapsed_ms": 334
+    },
+    {
+      "edges": 1024,
+      "driving_rows": 1024,
+      "candidate_visits": 1048576,
+      "buffered_rows": 1048576,
+      "fuel": 3150.825,
+      "elapsed_ms": 1339
+    }
+  ],
+  "indexed_lanes": [
+    {
+      "lane": "forward",
+      "annotations": 512,
+      "fuel": 4.113,
+      "refused_limit": 2,
+      "annotation_charges_disabled_fuel": 1.533,
+      "annotation_charges_disabled_limit_succeeded": true,
+      "matched_annotations": 512
+    },
+    {
+      "lane": "reverse_enumerate",
+      "annotations": 512,
+      "fuel": 3.093,
+      "refused_limit": 2,
+      "annotation_charges_disabled_fuel": 1.522,
+      "annotation_charges_disabled_limit_succeeded": true,
+      "matched_annotations": 512
+    },
+    {
+      "lane": "optional_sparql",
+      "annotations": 128,
+      "fuel": 134.289,
+      "refused_limit": 80,
+      "annotation_charges_disabled_fuel": 2.705,
+      "annotation_charges_disabled_limit_succeeded": true,
+      "matched_annotations": 65536,
+      "driving_rows": 512,
+      "edges": 1
+    },
+    {
+      "lane": "optional_cypher",
+      "annotations": 128,
+      "fuel": 154.291,
+      "refused_limit": 80,
+      "annotation_charges_disabled_fuel": 22.707,
+      "annotation_charges_disabled_limit_succeeded": true,
+      "matched_annotations": 65536,
+      "driving_rows": 512,
+      "edges": 1
+    }
+  ]
+}

@@ -1,0 +1,84 @@
+{
+  "source": "stock v4.2.9 import 9e4b4f8",
+  "profile": "dev, debug info disabled",
+  "runs": [
+    {
+      "size": 256,
+      "candidate_visits": 65536,
+      "expected_buffered_rows": 65536,
+      "max_fuel": null,
+      "exit": 0,
+      "elapsed_ms": 124.46,
+      "result": "{\n  \"head\": {\n    \"vars\": [\n      \"count\"\n    ]\n  },\n  \"results\": {\n    \"bindings\": [\n      {\n        \"count\": {\n          \"type\": \"literal\",\n          \"value\": \"65536\",\n          \"datatype\": \"http://www.w3.org/2001/XMLSchema#integer\"\n        }\n      }\n    ]\n  }\n}",
+      "diagnostics": [
+        "(1 rows, 94.0ms, time 92.38ms, fuel 2.025)"
+      ],
+      "charged_fuel": 2.025
+    },
+    {
+      "size": 256,
+      "candidate_visits": 65536,
+      "expected_buffered_rows": 65536,
+      "max_fuel": 20,
+      "exit": 0,
+      "elapsed_ms": 119.261,
+      "result": "{\n  \"head\": {\n    \"vars\": [\n      \"count\"\n    ]\n  },\n  \"results\": {\n    \"bindings\": [\n      {\n        \"count\": {\n          \"type\": \"literal\",\n          \"value\": \"65536\",\n          \"datatype\": \"http://www.w3.org/2001/XMLSchema#integer\"\n        }\n      }\n    ]\n  }\n}",
+      "diagnostics": [
+        "(1 rows, 90.9ms, time 89.44ms, fuel 2.025)"
+      ],
+      "charged_fuel": 2.025
+    },
+    {
+      "size": 512,
+      "candidate_visits": 262144,
+      "expected_buffered_rows": 262144,
+      "max_fuel": null,
+      "exit": 0,
+      "elapsed_ms": 394.115,
+      "result": "{\n  \"head\": {\n    \"vars\": [\n      \"count\"\n    ]\n  },\n  \"results\": {\n    \"bindings\": [\n      {\n        \"count\": {\n          \"type\": \"literal\",\n          \"value\": \"262144\",\n          \"datatype\": \"http://www.w3.org/2001/XMLSchema#integer\"\n        }\n      }\n    ]\n  }\n}",
+      "diagnostics": [
+        "(1 rows, 352.2ms, time 349.49ms, fuel 3.049)"
+      ],
+      "charged_fuel": 3.049
+    },
+    {
+      "size": 512,
+      "candidate_visits": 262144,
+      "expected_buffered_rows": 262144,
+      "max_fuel": 20,
+      "exit": 0,
+      "elapsed_ms": 395.877,
+      "result": "{\n  \"head\": {\n    \"vars\": [\n      \"count\"\n    ]\n  },\n  \"results\": {\n    \"bindings\": [\n      {\n        \"count\": {\n          \"type\": \"literal\",\n          \"value\": \"262144\",\n          \"datatype\": \"http://www.w3.org/2001/XMLSchema#integer\"\n        }\n      }\n    ]\n  }\n}",
+      "diagnostics": [
+        "(1 rows, 353.7ms, time 350.94ms, fuel 3.049)"
+      ],
+      "charged_fuel": 3.049
+    },
+    {
+      "size": 1024,
+      "candidate_visits": 1048576,
+      "expected_buffered_rows": 1048576,
+      "max_fuel": null,
+      "exit": 0,
+      "elapsed_ms": 1433.107,
+      "result": "{\n  \"head\": {\n    \"vars\": [\n      \"count\"\n    ]\n  },\n  \"results\": {\n    \"bindings\": [\n      {\n        \"count\": {\n          \"type\": \"literal\",\n          \"value\": \"1048576\",\n          \"datatype\": \"http://www.w3.org/2001/XMLSchema#integer\"\n        }\n      }\n    ]\n  }\n}",
+      "diagnostics": [
+        "(1 rows, 1.36s, time 1358.06ms, fuel 5.097)"
+      ],
+      "charged_fuel": 5.097
+    },
+    {
+      "size": 1024,
+      "candidate_visits": 1048576,
+      "expected_buffered_rows": 1048576,
+      "max_fuel": 20,
+      "exit": 0,
+      "elapsed_ms": 1433.471,
+      "result": "{\n  \"head\": {\n    \"vars\": [\n      \"count\"\n    ]\n  },\n  \"results\": {\n    \"bindings\": [\n      {\n        \"count\": {\n          \"type\": \"literal\",\n          \"value\": \"1048576\",\n          \"datatype\": \"http://www.w3.org/2001/XMLSchema#integer\"\n        }\n      }\n    ]\n  }\n}",
+      "diagnostics": [
+        "(1 rows, 1.37s, time 1361.26ms, fuel 5.097)"
+      ],
+      "charged_fuel": 5.097
+    }
+  ]
+}
