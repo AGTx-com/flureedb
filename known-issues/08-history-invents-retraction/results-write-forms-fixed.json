@@ -1,5 +1,5 @@
 {
- "build": "a build of the fork's full-patch branch at f5689bf (bug 8's fix; the same change as 366220b on main)",
+ "build": "a build of the fork's full-patch branch at f5689bf (bug 8's fix; the same change as 84fb212 on main)",
  "version": "fluree 4.2.9",
  "cases": [
   {

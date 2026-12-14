@@ -1,6 +1,6 @@
 # 11. The planner runs a lookup before the BIND that fills in its key
 
-Found on 26 November 2026 by a policy-evaluation prototype on this fork's `policy-reuse/engine` branch. The same day it was confirmed on the stock v4.2.9 release (`3b8d19e649a6`) with an ordinary query, no policy involved. **Fixed by `5b5f18d`** on `main` (`fix(query): plan a pattern after the BIND that fills in its key`), always on, for every query and policy condition. Its description carries this record. It was reviewed as three commits on `fix/bug-11-bind-order`, `b13dc10`, `738a4cc` and `ab36f24` (see [History](#history)). The sections below name the build each measurement was taken on. Not reported to Fluree.
+Found on 26 November 2026 by a policy-evaluation prototype on this fork's `policy-reuse/engine` branch. The same day it was confirmed on the stock v4.2.9 release (`3b8d19e649a6`) with an ordinary query, no policy involved. **Fixed by `6517dd6`** on `main` (`fix(query): plan a pattern after the BIND that fills in its key`), always on, for every query and policy condition. Its description carries this record. It was reviewed as three commits on `fix/bug-11-bind-order`, `b13dc10`, `738a4cc` and `ab36f24` (see [History](#history)). The sections below name the build each measurement was taken on. Not reported to Fluree.
 
 **Severity:** cost only. Answers are correct; the planner takes a long detour to reach them. Same class as bug 9. The fix is meant to change no answer (except which rows a `LIMIT` without `ORDER BY` returns), and it changes no strict-update outcome: an update's WHERE is planned exactly as before. Its tests compare each shape with today's plan or today's answer.
 
@@ -112,8 +112,8 @@ Write the `BIND` inside the lookup's `GRAPH` block, as the control does, or bind
 
 ## History
 
-- **26 November 2026:** found by the policy-evaluation prototype, then confirmed on stock with an ordinary query; recorded on `main` as `75e10c7`.
-- **26 November 2026:** first fix `b13dc10` on `fix/bug-11-bind-order`. Its review found two wrong plans (C1 lost rows; I1 turned a probe into a scan), corrected by `738a4cc`. The re-review of `738a4cc` found three more (I1b, N1, N2), corrected by `ab36f24`; its review found nothing. The three were squashed into `5b5f18d` on `main`, recorded as fixed in `952ba1f`, and `f652556` names the fix in the index.
+- **26 November 2026:** found by the policy-evaluation prototype, then confirmed on stock with an ordinary query; recorded on `main` as `c26b006`.
+- **26 November 2026:** first fix `b13dc10` on `fix/bug-11-bind-order`. Its review found two wrong plans (C1 lost rows; I1 turned a probe into a scan), corrected by `738a4cc`. The re-review of `738a4cc` found three more (I1b, N1, N2), corrected by `ab36f24`; its review found nothing. The three were squashed into `6517dd6` on `main`, recorded as fixed in `0d742d5`, and `0195845` names the fix in the index.
 
 ## Related
 

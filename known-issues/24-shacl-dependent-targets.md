@@ -1,6 +1,6 @@
 # 24 — Staged-subject validation misses dependent targets
 
-Confirmed on `main` at `f4de6c2` and isolated during RDF-list qualification.
+Confirmed on `main` at `adaf5de` and isolated during RDF-list qualification.
 Fixed by this change; the regressions below pass.
 
 Physical staged subjects do not name a compact list's virtual cells. They also

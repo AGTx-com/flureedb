@@ -1,8 +1,8 @@
 # 10. An EXISTS whose BIND computes its GRAPH name never matches
 
-Found on 26 November 2026, during policy-evaluation work on this fork's `policy-reuse/engine` branch. Confirmed the same day on the stock v4.2.9 release (`3b8d19e649a6`) and on the fork's full-patch build. **Fixed by `8edff7d`.** Not reported to Fluree.
+Found on 26 November 2026, during policy-evaluation work on this fork's `policy-reuse/engine` branch. Confirmed the same day on the stock v4.2.9 release (`3b8d19e649a6`) and on the fork's full-patch build. **Fixed by `dae093a`.** Not reported to Fluree.
 
-**Severity: report privately.** The `NOT EXISTS` form makes a policy allow what it should refuse, as bugs [1](01-graph-ids-after-index-install.md) to [4](04-named-graph-annotation-lookups.md) do. Keep this record internal until Fluree gives a private channel.
+**Severity: Access control.** The `NOT EXISTS` form makes a policy allow what it should refuse, as bugs [1](01-graph-ids-after-index-install.md) to [4](04-named-graph-annotation-lookups.md) do. Keep this record internal until Fluree gives a private channel.
 
 **Cause in brief.** The semijoin decision treated a variable produced anywhere inside the check as sufficient for standalone execution. A `BIND` can need that variable before the inner graph pattern produces it. The fix detects that computation dependency and uses the existing per-row evaluator. Constant calculations and calculations whose inputs are guaranteed by earlier inner patterns keep their old plans. Details under [Cause](#cause) and [Fix](#fix).
 
@@ -69,7 +69,7 @@ SPARQL 1.1 defines `EXISTS` by substitution (section 18.6, `substitute`): the pa
 
 ## Fix
 
-**Fixed by `8edff7d`.** The strategy selector now detects when a `BIND` or `UNWIND` expression reads an outer variable before earlier inner patterns guarantee it is bound. Such a check uses `ExistsOperator` with the current row's bindings, for both `EXISTS` and `NOT EXISTS`.
+**Fixed by `dae093a`.** The strategy selector now detects when a `BIND` or `UNWIND` expression reads an outer variable before earlier inner patterns guarantee it is bound. Such a check uses `ExistsOperator` with the current row's bindings, for both `EXISTS` and `NOT EXISTS`.
 
 The check is independent of the function spelling and of whether its result names a graph. It follows nested groups and value expressions, including a graph IRI chosen using a nested `EXISTS`. It uses the existing `must_bind_vars` analysis, so an optional producer, an incomplete UNION, or an erroring BIND cannot falsely establish that an input is available. MINUS and independent subqueries retain independent evaluation. The `OPTIONAL { ... } FILTER(!BOUND(?v))` rewrite shares the corrected strategy selector; ordinary OPTIONAL already uses seeded evaluation.
 
@@ -108,9 +108,9 @@ Any query or policy whose `FILTER EXISTS` or `FILTER NOT EXISTS` computes a grap
 
 ## History
 
-- **26 November 2026:** found during policy-evaluation work on the `policy-reuse/engine` branch, whose work counters showed the check building no key. Confirmed the same day on the stock v4.2.9 release and on the fork's full-patch build, before and after `fluree reindex`, in ordinary queries and in policies. Recorded on `main` as `3455416`; the plain-terms statement of the cause added in `7b95064`. Not fixed.
+- **26 November 2026:** found during policy-evaluation work on the `policy-reuse/engine` branch, whose work counters showed the check building no key. Confirmed the same day on the stock v4.2.9 release and on the fork's full-patch build, before and after `fluree reindex`, in ordinary queries and in policies. Recorded on `main` as `9917e1b`; the plain-terms statement of the cause added in `6a781c4`. Not fixed.
 
-- **13 December 2026:** fixed by `8edff7d`, with generic computation-dependency detection in the EXISTS strategy selector and query/policy regression coverage. The original release measurements above remain as history. Severity remains **report privately**.
+- **13 December 2026:** fixed by `dae093a`, with generic computation-dependency detection in the EXISTS strategy selector and query/policy regression coverage. The original release measurements above remain as history. Severity remains **Access control**.
 
 ## Related
 

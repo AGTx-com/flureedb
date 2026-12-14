@@ -1,8 +1,8 @@
 # 3. A post-state policy condition cannot see a named graph the same write creates
 
-First fixed in a private engine patch for an earlier release; the date it was first found is not recorded. Confirmed on the stock v4.2.9 release (`3b8d19e649a6`) on 23 November 2026, in both directions, while rerunning that patch's fixes against stock. **Fixed by `415fb48`** on `main` (`transact: let post-state policy queries see graphs the write creates`). Not reported to Fluree.
+First fixed in a private engine patch for an earlier release; the date it was first found is not recorded. Confirmed on the stock v4.2.9 release (`3b8d19e649a6`) on 23 November 2026, in both directions, while rerunning that patch's fixes against stock. **Fixed by `bf08265`** on `main` (`transact: let post-state policy queries see graphs the write creates`). Not reported to Fluree.
 
-**Severity: report privately.** A post-state rule that passes only when something is absent passes wrongly, because the new graph is invisible to it, so a write the rule exists to block is let through. The same blindness refuses valid writes.
+**Severity: Access control.** A post-state rule that passes only when something is absent passes wrongly, because the new graph is invisible to it, so a write the rule exists to block is let through. The same blindness refuses valid writes.
 
 **Cause in brief.** An `f:queryState f:postState` condition runs against a staged view built from the committed ledger plus the transaction's staged facts. The view's graph registry holds only committed graphs, so a `GRAPH <g>` pattern in the condition finds nothing in a graph this transaction creates, although the staged facts for it are there. The fix registers the transaction's new graphs in an isolated copy of the snapshot used only for the post-state view.
 
@@ -65,7 +65,7 @@ A write that adds an item flagged `"blocked"` must be refused. If the write crea
 
 ## The fix
 
-`415fb48` on `main`, in `fluree-db-transact/src/stage.rs`:
+`bf08265` on `main`, in `fluree-db-transact/src/stage.rs`:
 - The post-state view registers the transaction's graphs in an isolated copy of the snapshot (`apply_envelope_deltas` with the decoded graph IRIs), and checks that each gets the graph ID the transaction routed it to; a mismatch fails the transaction ("Staged policy graph routing differs from transaction routing").
 - Pre-state checks still use the committed registry.
 - A new graph IRI can use a namespace that the same transaction introduces. `enforce_modify_policies` therefore takes the transaction's namespace delta and applies it to a copy of the snapshot used only to decode IRIs; no staged facts are read through it. Staging of pre-built flakes passes an empty delta.
@@ -82,7 +82,7 @@ Create the graph in an earlier transaction, before any write that a post-state c
 
 - **Before 22 November 2026:** fixed in a private engine patch for an earlier release; the date first found is not recorded.
 - **22 November 2026:** ported to v4.2.9 and listed in that patch's reference as a bug fix with no test.
-- **23 November 2026:** confirmed on the stock v4.2.9 release in both directions, 2 runs. Committed to this fork as `415fb48` on `main` (also on `full-patch`).
+- **23 November 2026:** confirmed on the stock v4.2.9 release in both directions, 2 runs. Committed to this fork as `bf08265` on `main` (also on `full-patch`).
 - **26 November 2026:** this record written.
 
 ## Related

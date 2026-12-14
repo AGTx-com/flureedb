@@ -27,7 +27,7 @@ The same happens when a condition reads the fact's subject and the write has sev
 
 ## Scope, measured
 
-Source line numbers in this record are stock v4.2.9 (`9e4b4f8` in this repository, the release tree).
+Source line numbers in this record are stock v4.2.9 (`4b8fa30` in this repository, the release tree).
 
 **On the stock release** (`fluree-4.2.9`, release binary `3b8d19e649a6`), with the [reproduction](#reproduction): a team of 5,000 members, one transaction of K facts, median of three runs, measured on 26 November 2026 on an otherwise idle machine. `executed` is stock's own per-policy count, reported with `fluree-track-policy: true`.
 

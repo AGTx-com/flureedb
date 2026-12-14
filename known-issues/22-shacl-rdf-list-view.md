@@ -1,6 +1,6 @@
 # 22 — SHACL reads compact list members as property values
 
-Confirmed on `main` at `f4de6c2`, before this fix. Fixed by this change; the regressions below pass.
+Confirmed on `main` at `adaf5de`, before this fix. Fixed by this change; the regressions below pass.
 
 For `ex:root ex:items (1 2)`, the RDF value of `ex:items` is one list head.
 Previously Core counted two values, while a SPARQL constraint following

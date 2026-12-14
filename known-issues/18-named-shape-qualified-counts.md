@@ -1,6 +1,6 @@
 # 18. A nested shape's value constraints suppress its property checks
 
-Confirmed 4 December 2026 on stock Fluree DB v4.2.9 (`3b8d19e649a6`), over HTTP. **Fixed in `ca48745`.** The original binary observations below are retained as before-fix evidence.
+Confirmed 4 December 2026 on stock Fluree DB v4.2.9 (`3b8d19e649a6`), over HTTP. **Fixed in `5d81c83`.** The original binary observations below are retained as before-fix evidence.
 
 **Severity:** wrong acceptance and wrong refusal. A qualified minimum can accept data with too few qualifying values; a qualified maximum can reject data with the right number. The initial symptom was a named qualifying shape, but an inline shape combining the same constraints fails too.
 
@@ -38,7 +38,7 @@ For every variant, the two-roles controls correctly fail the maximum and pass th
 
 ## Cause
 
-Source inspected at `main` `2c7d41d`:
+Source inspected at `main` `03427c0`:
 
 - [`compile.rs`](../fluree-db-shacl/src/compile.rs), `build_nested_shape_inner`: a shape with a value constraint such as `sh:nodeKind` has an entry in the property-shape map. With no `sh:path`, this branch builds a nested shape containing its value constraints, without the node shape's `sh:property` checks.
 - [`validate.rs`](../fluree-db-shacl/src/validate.rs), `check_value_against_nested_shape`: after evaluating a nonempty `value_constraints` collection, it returns success without resolving the complete referenced shape. Qualified counts count this incomplete verdict.
@@ -49,7 +49,7 @@ Under [SHACL qualified value shapes](https://www.w3.org/TR/shacl/#QualifiedValue
 
 ## Fix and limits
 
-`ca48745` routes IRI/blank-node values through complete node-shape validation before considering the nested value-only copy. Named and anonymous node shapes preserve their property and logical constraints, deactivation and severity. Path-bearing inline shapes retain their existing evaluation.
+`5d81c83` routes IRI/blank-node values through complete node-shape validation before considering the nested value-only copy. Named and anonymous node shapes preserve their property and logical constraints, deactivation and severity. Path-bearing inline shapes retain their existing evaluation.
 
 [JSON-LD regression tests](../fluree-db-api/src/shacl_tests/bug18_regressions.rs) cover qualified minimum and maximum counts for named and inline mixed shapes, with valid and invalid controls. All four tests failed before the fix. Existing SHACL tests cover qualified disjointness, recursive references and severity handling; the shared HTTP reproduction supplies the SPARQL-input coverage.
 

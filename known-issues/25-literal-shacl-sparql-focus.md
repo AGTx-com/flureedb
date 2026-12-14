@@ -1,6 +1,6 @@
 # 25 — SHACL-SPARQL refuses a literal focus
 
-Confirmed on `main` at `f4de6c2`, while qualifying unchanged validation rules.
+Confirmed on `main` at `adaf5de`, while qualifying unchanged validation rules.
 Fixed by this change; the regressions below pass.
 
 A named shape can apply to a literal through `sh:node`, logical constraints or

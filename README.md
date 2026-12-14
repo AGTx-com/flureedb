@@ -4,13 +4,11 @@ Temporal, verifiable, standards-compliant, git-like branching and merging, and [
 
 ## This fork: engine bug fixes
 
-This repository is the Fluree DB v4.2.9 release plus fixes for engine bugs confirmed on it, one commit per bug on `main`. Every bug, fixed or not, has a full record of its scope, cause, fix and reproduction.
+This repository is the Fluree DB v4.2.9 release plus fixes for engine bugs confirmed on it, one commit per bug on `v4.2.9-fixes`. Every bug, fixed or not, has a full record of its scope, cause, fix and reproduction.
 
-**[Engine bug records: bugs 1 to 17 →](known-issues/README.md)**
+**[Engine bug records: bugs 1 to 31 →](known-issues/README.md)**
 
-This fork's own features, built and planned, are on the `full-patch` branch, documented beside their code.
-
-**[Features, on `full-patch` →](https://github.com/AGTx-com/agtx-fluree/blob/full-patch/features/README.md)**
+The `v4.2.9-fixes` branch adds one focused fix per recorded bug to Fluree DB v4.2.9. Each bug has a record and reproduction in [`known-issues/`](known-issues/). This branch adds no new features.
 
 RDF 1.1 / 1.2, [SPARQL](docs/guides/cookbook-sparql.md), [JSON-LD](docs/guides/cookbook-query-patterns.md), and [openCypher](docs/guides/cookbook-cypher.md) query (includes history query and other Fluree feature extensions).
 

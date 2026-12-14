@@ -1,6 +1,6 @@
 # 13. Shapes taken from another ledger are skipped until the data ledger has registered their IRIs
 
-Found on 26 November 2026 while checking a design in which many data ledgers take their SHACL shapes from one shared ledger. Confirmed the same day on the stock v4.2.9 release (`3b8d19e649a6`) and on the fork's full-patch build, with identical results. **Fixed by `6a06f34`.** Not reported to Fluree.
+Found on 26 November 2026 while checking a design in which many data ledgers take their SHACL shapes from one shared ledger. Confirmed the same day on the stock v4.2.9 release (`3b8d19e649a6`) and on the fork's full-patch build, with identical results. **Fixed by `14fe6f5`.** Not reported to Fluree.
 
 **Severity:** validation silently off. A ledger that takes its SHACL shapes from another ledger accepts data the shapes forbid, with no error or warning, until its own namespace registry happens to contain the shapes' IRIs.
 
@@ -48,7 +48,7 @@ So the check is by namespace: `urn:shape:Unrelated` registers `urn:shape:` but n
 - **Fluree's own docs.** `docs/security/cross-ledger-policy.md` says M's shapes are compiled against D and accept or reject D's transactions accordingly. It also says IRIs D has never seen are dropped silently, because "the shape couldn't apply to data D doesn't have". That reasoning holds for target classes and values. It fails for the shape's own node IRIs, and for a `sh:path` D has never used, where `sh:minCount` is exactly the case that must fire.
 - **No warning.** Ledger info reports `configDiagnostics` for other config states that don't do what they appear to, such as shapes that no config enables. In the fresh cross-ledger case, ledger info carries no `configDiagnostics` at all ([`info_probe.py`](13-cross-ledger-shapes-skipped/info_probe.py), stock).
 
-## Fix (`6a06f34`)
+## Fix (`14fe6f5`)
 
 `ShapesArtifactWire::translate_to_schema_bundle_flakes` now encodes every subject, predicate, IRI object and literal datatype using the staged registry's query encoder. Registered terms keep D's Sids; an unregistered term keeps its full IRI in the validation-local `SchemaBundleOverlay` (EMPTY namespace, or OVERFLOW when the registry is exhausted). This preserves the complete pulled shape without allocating persistent namespace codes on D. Both transaction validation and `Fluree::validate_ledger` use this translator.
 
@@ -93,8 +93,8 @@ cargo fmt --all --check
 
 ## History
 
-- **13 December 2026:** fixed with a validation-local full-IRI overlay and namespace-aware compile-cache invalidation; regression tests and documentation updated, by `6a06f34`.
-- **26 November 2026:** found while checking a shared-shapes design, and confirmed the same day on stock and on the full-patch build. Recorded on `main` as `c50d754`; completed, with the ledger-info probe, in `a82e1bb`, and its usage line corrected in `e23c063`. Not fixed.
+- **13 December 2026:** fixed with a validation-local full-IRI overlay and namespace-aware compile-cache invalidation; regression tests and documentation updated, by `14fe6f5`.
+- **26 November 2026:** found while checking a shared-shapes design, and confirmed the same day on stock and on the full-patch build. Recorded on `main` as `1889c05`; completed, with the ledger-info probe, in `ab5181e`, and its usage line corrected in `00bf4fb`. Not fixed.
 
 ## Related
 

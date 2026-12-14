@@ -1,6 +1,6 @@
 # 8. History invents a retraction when an unchanged fact is re-sent
 
-First seen on a patched build and set aside as a possible engine bug; the date is not recorded. Reproduced on the stock v4.2.9 release (`3b8d19e649a6`) on 23 November 2026, while rerunning history problems against stock; its cause was traced the same day by controlling each index step. **Fixed by `366220b`** on `main` (`query: report only state changes when a fact is re-sent in history`). Not reported to Fluree.
+First seen on a patched build and set aside as a possible engine bug; the date is not recorded. Reproduced on the stock v4.2.9 release (`3b8d19e649a6`) on 23 November 2026, while rerunning history problems against stock; its cause was traced the same day by controlling each index step. **Fixed by `84fb212`** on `main` (`query: report only state changes when a fact is re-sent in history`). Not reported to Fluree.
 
 **Severity: wrong history.** The same history query over the same commits gives three answers depending only on index state, and one of them reports a retraction that no commit contains. A reader that treats history rows as events (for example "a new assertion means a new selection") is misled.
 
@@ -31,7 +31,7 @@ WHERE { << <urn:x:s> <urn:x:link> ?o >> f:t ?t ; f:op ?op } ORDER BY ?t ?op
 
 ## Scope, measured
 
-"Fixed" is a build of the fork's `full-patch` branch at `f5689bf`, whose change is the same as `366220b` on `main`.
+"Fixed" is a build of the fork's `full-patch` branch at `f5689bf`, whose change is the same as `84fb212` on `main`.
 
 **By index state** ([`history_resend_by_index_state.py`](08-history-invents-retraction/history_resend_by_index_state.py); background indexing held back, each index step requested by the script; 2 stock runs and one run on the full-patch build before the fix, all identical):
 
@@ -76,7 +76,7 @@ Under default background indexing without forced reindexes, a re-send sometimes 
 
 ## The fix
 
-`366220b` on `main`. Only `fluree-db-query/src/binary_history.rs` changes; the indexer, the history file format, novelty and staging do not. `transition_grade_events` makes the merged events transition-grade before policy filtering:
+`84fb212` on `main`. Only `fluree-db-query/src/binary_history.rs` changes; the indexer, the history file format, novelty and staging do not. `transition_grade_events` makes the merged events transition-grade before policy filtering:
 - **Indexed events:** a retract and an assert of one fact identity at one `t` are a replaced row, and both are dropped.
 - **In-memory events:** ops are folded per fact identity in `t` order, starting from the fact's presence in the index. An op that repeats the current state is dropped. Ops at one `t` follow Fluree's same-`t` rule (the assertion holds).
 - In-memory ops before the range start are read too, because they decide presence; they are not returned.
@@ -99,7 +99,7 @@ Read history after a full reindex, or treat history rows as transitions on the c
 ## History
 
 - **Before 23 November 2026:** seen on a patched build and set aside; first described, wrongly, as "a guarded write records a retraction and an assertion".
-- **23 November 2026:** reproduced on the stock v4.2.9 release with six write forms (unguarded writes are affected too, and the write is not the cause); the cause traced to the history reader by controlling each index step; fixed as `f5689bf` on `full-patch` and committed to `main` as `366220b`, with the tests above. On a binary built from `f5689bf` both scripts gave one assertion in every state, in the default graph and in a named graph.
+- **23 November 2026:** reproduced on the stock v4.2.9 release with six write forms (unguarded writes are affected too, and the write is not the cause); the cause traced to the history reader by controlling each index step; fixed as `f5689bf` on `full-patch` and committed to `main` as `84fb212`, with the tests above. On a binary built from `f5689bf` both scripts gave one assertion in every state, in the default graph and in a named graph.
 - **26 November 2026:** this record written.
 
 ## Related

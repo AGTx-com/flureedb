@@ -1,8 +1,8 @@
 # 1. After an index install, a named graph reads another graph's unindexed facts
 
-First fixed from a reading of the index-install code, in a private engine patch for an earlier release; the date it was first found is not recorded, and until 22 November 2026 it had never been observed. Reproduced on the stock v4.2.9 release (`3b8d19e649a6`) on 23 November 2026, while rerunning each of that patch's fixes against stock. **Fixed by `000e120`** on `main` (`ledger: remap novelty graph IDs by IRI when an index is installed`). Not reported to Fluree.
+First fixed from a reading of the index-install code, in a private engine patch for an earlier release; the date it was first found is not recorded, and until 22 November 2026 it had never been observed. Reproduced on the stock v4.2.9 release (`3b8d19e649a6`) on 23 November 2026, while rerunning each of that patch's fixes against stock. **Fixed by `7d94324`** on `main` (`ledger: remap novelty graph IDs by IRI when an index is installed`). Not reported to Fluree.
 
-**Severity: report privately.** The most serious bug in this list. For a while after an index is installed, a query of one named graph returns another named graph's recent facts and misses its own. Updates made in that window store a wrong result for good, policy conditions allow and refuse the wrong identities, and SHACL accepts data it should reject.
+**Severity: Access control.** The most serious bug in this list. For a while after an index is installed, a query of one named graph returns another named graph's recent facts and misses its own. Updates made in that window store a wrong result for good, policy conditions allow and refuse the wrong identities, and SHACL accepts data it should reject.
 
 **Cause in brief.** Two parts of the engine number named graphs independently. The live graph registry numbers a commit's new graphs in alphabetical IRI order; the indexer numbers them in the order it first meets their facts. Commits not yet indexed are kept in memory under the registry's numbers. When an index is installed while later commits are still unindexed, the ledger takes the index's numbering but leaves the in-memory commits filed under the old numbers, so each graph reads the other's recent facts until the next index covers them. The fix re-files the in-memory commits by graph IRI at install. Details under [Cause](#cause) and [The fix](#the-fix).
 
@@ -40,7 +40,7 @@ Anything that reads a named graph in that window reads the wrong graph: queries,
 
 ## Scope, measured
 
-"Stock" is the stock v4.2.9 release; "fixed" is the fork's full-patch build, which carries this fix (as `f952286` on the `full-patch` branch, the same change as `000e120` apart from its test's graph names). Every case opened the same window on both builds. One server process on one machine (macOS arm64, 10 cores), synthetic data, two or three graphs.
+"Stock" is the stock v4.2.9 release; "fixed" is the fork's full-patch build, which carries this fix (as `f952286` on the `full-patch` branch, the same change as `7d94324` apart from its test's graph names). Every case opened the same window on both builds. One server process on one machine (macOS arm64, 10 cores), synthetic data, two or three graphs.
 
 **Reads** ([`scope_graph_id_swap.py`](01-graph-ids-after-index-install/scope_graph_id_swap.py), `--scale 2`, counts of reads that started after the install and finished before the next one; [summary](01-graph-ids-after-index-install/results-scope-summary.txt)):
 
@@ -112,7 +112,7 @@ Commits name graphs by IRI (`fluree-db-core/src/flake.rs:168-172`), which is why
 
 ## The fix
 
-`000e120` on `main`:
+`7d94324` on `main`:
 - `Novelty::remap_graph_ids` (`fluree-db-novelty/src/lib.rs`) moves graph segments to their new IDs and rebuilds the per-graph fact-state index. It rejects a missing or duplicate mapping.
 - `carry_post_index_entries` (`fluree-db-ledger/src/lib.rs`) carries namespace codes and graph IRIs forward, then remaps the novelty by graph IRI. `apply_loaded_db` and `apply_index` both call it when novelty remains; before the fix `apply_index` did not carry namespace codes or graph IRIs either.
 - Test: `index_install_remaps_surviving_named_graph_assertions_and_retractions` in `fluree-db-ledger/src/lib.rs`.
@@ -134,7 +134,7 @@ A restart does not help: a restart with unindexed commits opens the window too.
 
 - **Before 22 November 2026:** fixed from source reading in a private engine patch for an earlier release; the date first found is not recorded. Never observed.
 - **22 November 2026:** the fix was ported to v4.2.9 and listed as a latent bug, not seen in practice.
-- **23 November 2026:** reproduced on the stock v4.2.9 release (wrong reads in 10 of 10 runs, then 3 of 3 reruns, about 1,750 wrong of 31,400 reads each). The same day, writes, policy decisions and SHACL validation in the window were shown wrong on stock and right on the fixed build. Committed to this fork as `000e120` on `main` and `f952286` on `full-patch`.
+- **23 November 2026:** reproduced on the stock v4.2.9 release (wrong reads in 10 of 10 runs, then 3 of 3 reruns, about 1,750 wrong of 31,400 reads each). The same day, writes, policy decisions and SHACL validation in the window were shown wrong on stock and right on the fixed build. Committed to this fork as `7d94324` on `main` and `f952286` on `full-patch`.
 - **26 November 2026:** this record written.
 
 ## Related

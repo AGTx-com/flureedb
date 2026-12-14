@@ -1,8 +1,8 @@
 # 4. Once an annotation index exists, a policy condition finds no edge annotation in a named graph
 
-First fixed in a private engine patch for an earlier release; the date it was first found is not recorded. Confirmed on the stock v4.2.9 release (`3b8d19e649a6`) on 23 November 2026, while rerunning that patch's fixes against stock; the same day a deeper run showed one rule form wrongly allowing, from the first write on a default server. **Fixed by `bbab8f1`** on `main` (`query: use the annotation fast path only for the default graph`). Not reported to Fluree.
+First fixed in a private engine patch for an earlier release; the date it was first found is not recorded. Confirmed on the stock v4.2.9 release (`3b8d19e649a6`) on 23 November 2026, while rerunning that patch's fixes against stock; the same day a deeper run showed one rule form wrongly allowing, from the first write on a default server. **Fixed by `560f111`** on `main` (`query: use the annotation fast path only for the default graph`). Not reported to Fluree.
 
-**Severity: report privately.** A presence rule ("allowed only if the membership is annotated active") refuses valid writes. An absence rule written with `OPTIONAL` ("allowed unless annotated suspended") **allows** the suspended member, because the lookup finds nothing.
+**Severity: Access control.** A presence rule ("allowed only if the membership is annotated active") refuses valid writes. An absence rule written with `OPTIONAL` ("allowed unless annotated suspended") **allows** the suspended member, because the lookup finds nothing.
 
 **Cause in brief.** Fluree has a fast path for edge-annotation lookups that probes the annotation index with keys naming the default graph. A policy condition on a write runs in the written fact's graph without a dataset, and the gate that admits the fast path does not check which graph is active. So, once an annotation index exists and nothing is unindexed, a condition about a named-graph edge probes default-graph keys and finds nothing. Ordinary queries run with a dataset and take another path, so they stay correct. The fix admits the fast path only for the default graph.
 
@@ -92,7 +92,7 @@ Ordinary queries of the same graph run with a dataset and never reach this deleg
 
 ## The fix
 
-`bbab8f1` on `main`, one condition in `annotation_probe_gates_pass` (`fluree-db-query/src/default_graph_source.rs`): the gate also requires `ctx.binary_g_id == 0`. Named graphs stay on the ordinary graph-aware chain, including after indexing has emptied the overlay.
+`560f111` on `main`, one condition in `annotation_probe_gates_pass` (`fluree-db-query/src/default_graph_source.rs`): the gate also requires `ctx.binary_g_id == 0`. Named graphs stay on the ordinary graph-aware chain, including after indexing has emptied the overlay.
 
 **Cost:** named-graph annotation lookups in policy conditions lose the arena fast path and take the generic chain, as they already did before any index existed. Default-graph lookups are unchanged. No timing was measured.
 
@@ -106,7 +106,7 @@ Set `FLUREE_ANNOTATION_LANE=chain` on the server or CLI: it pins the generic cha
 
 - **Before 22 November 2026:** fixed in a private engine patch for an earlier release; the date first found is not recorded.
 - **22 November 2026:** ported to v4.2.9 and listed as a bug fix with no dedicated test.
-- **23 November 2026:** confirmed on the stock v4.2.9 release in `--direct` mode after `fluree reindex` (valid writes refused, failing closed). Later that day a server run showed the refusal from the first write and the `OPTIONAL` form wrongly allowing; the lane script traced both to the arena fast path. The earlier premise "before any index exists" was wrong for a server. Committed to this fork as `bbab8f1` on `main` (also on `full-patch`).
+- **23 November 2026:** confirmed on the stock v4.2.9 release in `--direct` mode after `fluree reindex` (valid writes refused, failing closed). Later that day a server run showed the refusal from the first write and the `OPTIONAL` form wrongly allowing; the lane script traced both to the arena fast path. The earlier premise "before any index exists" was wrong for a server. Committed to this fork as `560f111` on `main` (also on `full-patch`).
 - **26 November 2026:** this record written.
 
 ## Related

@@ -1,6 +1,6 @@
 # 27 — A row limit passes a BIND that can drop rows
 
-Found on `main` at `999a912`, while qualifying a build with bug 9's fix. Fixed by this change; the regressions below pass.
+Found on `main` at `34e3610`, while qualifying a build with bug 9's fix. Fixed by this change; the regressions below pass.
 
 **Effect.** A `BIND` forwards a `LIMIT` row budget to its input (stock F17, on by default), on the grounds that it passes every row through. It does not when its variable is one its input already binds: Fluree's `BIND` then acts as a clobber check and drops every row whose value differs. An inline filter on the `BIND` drops rows too. A budget forwarded past either stops the input early, and the rows it kept may be exactly the ones the `BIND` drops, so the answer loses rows that should survive.
 

@@ -1,6 +1,6 @@
 # 7. A signed transaction's envelope is not kept on a single server
 
-First fixed in a private engine patch for an earlier release, described then as an envelope lost when a write is retried; the date first found is not recorded. Confirmed on the stock v4.2.9 release (`3b8d19e649a6`) on 23 November 2026, while rerunning that patch's fixes against stock: every signed write on a single server is affected, not only retries. **Fixed by `f868a61`** on `main` (`transact: keep the signed envelope when commit options are cloned`). Not reported to Fluree.
+First fixed in a private engine patch for an earlier release, described then as an envelope lost when a write is retried; the date first found is not recorded. Confirmed on the stock v4.2.9 release (`3b8d19e649a6`) on 23 November 2026, while rerunning that patch's fixes against stock: every signed write on a single server is affected, not only retries. **Fixed by `6310e1b`** on `main` (`transact: keep the signed envelope when commit options are cloned`). Not reported to Fluree.
 
 **Severity: lost provenance.** A signed write commits with no copy of the signed request, so the signature can no longer be checked against the commit. With `store_raw_txn` set, the parsed body is stored in the envelope's place. Fluree's docs say a signed transaction always keeps its envelope.
 
@@ -50,7 +50,7 @@ It commits (HTTP 200). Reading the commit back through the ledger's commit expor
 
 ## The fix
 
-`f868a61` on `main`:
+`6310e1b` on `main`:
 - `CommitOpts::resolve_raw_txn` (`fluree-db-transact/src/commit.rs`) waits for a pending upload and stores its content ID in `raw_txn_id`; an ID that is already set is kept and never replaced by a parsed body.
 - A failed upload fails the transaction, so nothing commits without its envelope.
 - `LocalCommitter` (`fluree-db-consensus/src/local.rs`) and the builder's retry loop (`fluree-db-api/src/tx_builder.rs`) call it before cloning, and the raw-body upload is skipped when an ID is already set.
@@ -66,7 +66,7 @@ Keep the signed request outside the ledger, for example in the client's own stor
 
 - **Before 22 November 2026:** fixed in a private engine patch for an earlier release, described as "lost when the write is retried"; the date first found is not recorded.
 - **22 November 2026:** ported to v4.2.9.
-- **23 November 2026:** confirmed on the stock v4.2.9 release, 2 runs: no retry is needed, every signed write on a single server loses its envelope, so the earlier description was too narrow. Committed to this fork as `f868a61` on `main` (also on `full-patch`).
+- **23 November 2026:** confirmed on the stock v4.2.9 release, 2 runs: no retry is needed, every signed write on a single server loses its envelope, so the earlier description was too narrow. Committed to this fork as `6310e1b` on `main` (also on `full-patch`).
 - **26 November 2026:** this record written.
 
 ## Related

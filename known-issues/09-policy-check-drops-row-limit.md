@@ -1,6 +1,6 @@
 # 9. A policy check drops the one-row limit an existence test is planned with
 
-Found on 25 November 2026 while planning policy-evaluation work in this fork (the `policy-reuse/engine` branch). Confirmed from the stock source and by engine tests on `main`; unlike bugs 1 to 8 it was not reproduced with a run of the stock release, because it changes the work done, not the answer. **Fixed by `34162be`** on `main` (`fix(policy): keep the one-row limit on policy existence checks`), with a test of its known error case in `a04fbf0` (`test(policy): pin the error case a matching first branch skips`). Not reported to Fluree.
+Found on 25 November 2026 while planning policy-evaluation work in this fork (the `policy-reuse/engine` branch). Confirmed from the stock source and by engine tests on `main`; unlike bugs 1 to 8 it was not reproduced with a run of the stock release, because it changes the work done, not the answer. **Fixed by `4b42b50`** on `main` (`fix(policy): keep the one-row limit on policy existence checks`), with a test of its known error case in `6a5a0ae` (`test(policy): pin the error case a matching first branch skips`). Not reported to Fluree.
 
 **Severity: cost only.** Decisions are right; a check works past its first solution. The clearest case: a `UNION` condition builds and runs every branch after one has matched, for every fact judged. The fix changes no decision except one: an error in work the check now skips no longer surfaces (see [The fix](#the-fix)).
 
@@ -56,13 +56,13 @@ On the `policy-reuse/engine` branch, whose policy-work counters were rebased ont
 
 ## The fix
 
-`34162be` on `main`, in `fluree-db-query/src/policy/executor.rs`: the new `first_solution_exists` calls `operator.set_row_budget(POLICY_CHECK_ROW_BUDGET)` (a constant, 1) before opening the tree. It is one constant for every condition language, since any condition needs one solution, so a SPARQL `SELECT` condition gets it too. [Bug 6](06-policy-reads-first-batch-only.md)'s loop stays: the budget never ends the read itself, an empty batch is skipped, and a false condition still reads every batch to the end.
+`4b42b50` on `main`, in `fluree-db-query/src/policy/executor.rs`: the new `first_solution_exists` calls `operator.set_row_budget(POLICY_CHECK_ROW_BUDGET)` (a constant, 1) before opening the tree. It is one constant for every condition language, since any condition needs one solution, so a SPARQL `SELECT` condition gets it too. [Bug 6](06-policy-reads-first-batch-only.md)'s loop stays: the budget never ends the read itself, an empty batch is skipped, and a false condition still reads every batch to the end.
 
 Tests in the commit, besides the two above:
 - `policy::executor::tests::a_false_condition_still_reads_every_batch` guards bug 6's loop: a row after two empty batches, no row at all, a first branch that misses, no branch matching. It passes before and after, and fails with bug 6's loop reverted.
-- `a04fbf0` adds `union::tests::policy_check_skips_an_erroring_branch_after_a_matching_one`, on two-branch unions whose failing branch is an external `SERVICE` (an error at run time): matching then failing gives `Ok(true)` with one branch built; failing then matching gives the `SERVICE` error; missing then failing gives the error with both branches built. Without the budget the first case fails with the error too.
+- `6a5a0ae` adds `union::tests::policy_check_skips_an_erroring_branch_after_a_matching_one`, on two-branch unions whose failing branch is an external `SERVICE` (an error at run time): matching then failing gives `Ok(true)` with one branch built; failing then matching gives the `SERVICE` error; missing then failing gives the error with both branches built. Without the budget the first case fails with the error too.
 
-Test groups run after the fix, all passing: `cargo test -p fluree-db-policy -p fluree-db-query` (policy 46; query library 1,889 with 2 ignored, plus the query integration and doc tests) and `cargo test -p fluree-db-api --test grp_policy` (149) at `34162be`; the error-case test with its neighbours, `cargo test -p fluree-db-server --test grp_policy` (95) and `cargo clippy -p fluree-db-query --all-targets -- -D warnings` at `a04fbf0`.
+Test groups run after the fix, all passing: `cargo test -p fluree-db-policy -p fluree-db-query` (policy 46; query library 1,889 with 2 ignored, plus the query integration and doc tests) and `cargo test -p fluree-db-api --test grp_policy` (149) at `4b42b50`; the error-case test with its neighbours, `cargo test -p fluree-db-server --test grp_policy` (95) and `cargo clippy -p fluree-db-query --all-targets -- -D warnings` at `6a5a0ae`.
 
 **What else changes:**
 - **An error in work the budget now skips no longer surfaces.** A policy evaluation error fails the whole read or write (`fluree-db-query/src/policy/enforcer.rs:176-181`). Work the budget skips (a `UNION` branch after one that matched, input a budget-aware join no longer reads before its first row) used to fail the request when it errored; now the check can finish and allow the fact. `UNION` plans each branch lazily, per input row, so a branch that fails to plan is skipped like one that fails to run. Parse and lowering errors, and errors planning the condition's top-level tree, still always surface.
@@ -78,7 +78,7 @@ None measured. Ordering a `UNION`'s branches does not help on stock, because eve
 
 ## History
 
-- **25 November 2026:** found while planning policy-evaluation work on this fork's `policy-reuse/engine` branch; fixed the same day as `34162be`, test-first, and the error case pinned in `a04fbf0`. The feature branch was rebased onto both.
+- **25 November 2026:** found while planning policy-evaluation work on this fork's `policy-reuse/engine` branch; fixed the same day as `4b42b50`, test-first, and the error case pinned in `6a5a0ae`. The feature branch was rebased onto both.
 - **26 November 2026:** this record written. The fix is on `main` only; the `full-patch` branch does not have it.
 
 ## Related

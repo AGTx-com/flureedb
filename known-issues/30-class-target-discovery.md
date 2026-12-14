@@ -1,7 +1,7 @@
 # 30 — Whole-graph SHACL discovery expands class targets outside the enforcement hierarchy
 
 Confirmed on the stock v4.2.9 binary (source commit `4b8fa30e`) and on `main` at
-`23593ae`. Fixed by `962448e`.
+`3ada705`. Fixed by `af8573b`.
 
 **Effect.** A transaction can accept a record that a subsequent whole-graph
 validation reports as invalid. Conversely, a transaction that selects whole-graph
@@ -128,6 +128,6 @@ schema before data. On an unfixed build, avoid subclass edges in named data
 graphs being validated; listing such a graph does not make those edges part of
 the documented target hierarchy.
 
-**History.** The stock CLI probe and the Rust reproduction on `23593ae` both
+**History.** The stock CLI probe and the Rust reproduction on `3ada705` both
 confirmed the disagreement. The fix, regression coverage, and this record are
-separate commits: the fix `962448e` and the regressions `b4d882b`.
+separate commits: the fix `af8573b` and the regressions `4c89a33`.

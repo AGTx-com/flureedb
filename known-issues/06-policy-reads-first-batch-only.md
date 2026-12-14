@@ -1,6 +1,6 @@
 # 6. A policy condition is decided on its first result batch only
 
-First fixed in a private engine patch for an earlier release, where a `GRAPH` or `UNION` branch with an empty first batch had denied a fact; the date first found is not recorded. A first rerun on the stock v4.2.9 release (`3b8d19e649a6`), on 23 November 2026, did not reproduce it in 14 small shapes; a deeper run the same day did, with an ordinary rule that refuses every identity past the first 1,000 that satisfy it. **Fixed by `22d4ac5`** on `main` (`policy: let f:query pass when any result batch has a row`). Not reported to Fluree.
+First fixed in a private engine patch for an earlier release, where a `GRAPH` or `UNION` branch with an empty first batch had denied a fact; the date first found is not recorded. A first rerun on the stock v4.2.9 release (`3b8d19e649a6`), on 23 November 2026, did not reproduce it in 14 small shapes; a deeper run the same day did, with an ordinary rule that refuses every identity past the first 1,000 that satisfy it. **Fixed by `5ae0798`** on `main` (`policy: let f:query pass when any result batch has a row`). Not reported to Fluree.
 
 **Severity: wrong refusals.** An ordinary rule allows user 999 and refuses user 1,000. It only refuses: an empty first batch can turn a true condition false, never the reverse.
 
@@ -73,7 +73,7 @@ Absence tests inside a condition read their inner side to the end (`EXISTS`/`NOT
 
 ## The fix
 
-`22d4ac5` on `main`, in `run_existence_check` (`fluree-db-query/src/policy/executor.rs`): read batches until one has a row (allow) or the operator is exhausted (deny). An empty batch is skipped; an error still fails the check.
+`5ae0798` on `main`, in `run_existence_check` (`fluree-db-query/src/policy/executor.rs`): read batches until one has a row (allow) or the operator is exhausted (deny). An empty batch is skipped; an error still fails the check.
 
 **Cost:** a false condition now reads every batch instead of the first. That is the price of the correct answer, but Fluree advises keeping `f:query` cheap because it runs once per fact (`docs/security/policy-in-queries.md`). [Bug 9](09-policy-check-drops-row-limit.md)'s fix later gave the check a one-row budget, which keeps this loop.
 
@@ -87,7 +87,7 @@ None general. In the tests, two-triple stars and stars without a `FILTER` or `BI
 
 - **Before 22 November 2026:** fixed in a private engine patch for an earlier release, for a `GRAPH` or `UNION` branch that yields an empty first batch; the date first found is not recorded.
 - **22 November 2026:** ported to v4.2.9.
-- **23 November 2026:** a first stock rerun with 29 query shapes did not reproduce the first-batch case (14 shapes put the match in a later branch, graph or seed row), but found the `VALUES … GRAPH ?g` refusal (8 of 8 cases). A deeper run the same day showed that refusal is this bug, found the 1,000-subject boundary with an ordinary rule, and counted 172 of 500 wrong decisions on stock. Committed to this fork as `22d4ac5` on `main` (also on `full-patch`).
+- **23 November 2026:** a first stock rerun with 29 query shapes did not reproduce the first-batch case (14 shapes put the match in a later branch, graph or seed row), but found the `VALUES … GRAPH ?g` refusal (8 of 8 cases). A deeper run the same day showed that refusal is this bug, found the 1,000-subject boundary with an ordinary rule, and counted 172 of 500 wrong decisions on stock. Committed to this fork as `5ae0798` on `main` (also on `full-patch`).
 - **25 November 2026:** [bug 9](09-policy-check-drops-row-limit.md)'s fix adds a row budget to the same check and a test that guards this loop.
 - **26 November 2026:** this record written.
 

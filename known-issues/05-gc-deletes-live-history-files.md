@@ -1,6 +1,6 @@
 # 5. Index cleanup deletes a named graph's history file that the current index still uses
 
-Found on 22 November 2026, while upgrading a private engine patch from v4.2.4 to v4.2.9: an application's history test failed deterministically with `history scan open_leaf_handle: Not found: …/index/objects/history/….fhs1`. Confirmed on the stock v4.2.9 release (`3b8d19e649a6`) on 23 November 2026, through time-pinned reads, which stock supports. **Fixed by `9841fd7`** on `main` (`gc: keep named-graph history sidecars that retained roots still use`). Not reported to Fluree.
+Found on 22 November 2026, while upgrading a private engine patch from v4.2.4 to v4.2.9: an application's history test failed deterministically with `history scan open_leaf_handle: Not found: …/index/objects/history/….fhs1`. Confirmed on the stock v4.2.9 release (`3b8d19e649a6`) on 23 November 2026, through time-pinned reads, which stock supports. **Fixed by `7306ab1`** on `main` (`gc: keep named-graph history sidecars that retained roots still use`). Not reported to Fluree.
 
 **Severity: data loss in the index.** Reads of a named graph at earlier commits fail with `Not found`, the failure survives a restart, and stock's own full reindex does not repair it. The commits themselves are intact: a build with the fix, started on the damaged storage, repairs it with a full reindex. Fluree's docs say all history is preserved.
 
@@ -91,7 +91,7 @@ No W3C standard covers index retention. Fluree's docs:
 
 ## The fix
 
-`9841fd7` on `main`, `fluree-db-indexer/src/gc/collector.rs`:
+`7306ab1` on `main`, `fluree-db-indexer/src/gc/collector.rs`:
 - Both checks expand named-graph and annotation branches with `ChainCasIds`.
 - The expansion is strict: a branch manifest that cannot be read fails the GC pass, rather than leaving a live file unprotected.
 - `retained_refs` becomes async and takes the content store.
@@ -106,7 +106,7 @@ Raising `--gc-hard-max-old-indexes` stopped the failure in a short test, because
 ## History
 
 - **22 November 2026:** found while upgrading a private engine patch to v4.2.9, through an application's named-graph history test; the cause located in GC (all tests passed with the ceiling raised), fixed in that patch with the two unit tests above, and shown also to be in v4.2.4. On that date the same code was on Fluree's `main` and `v5.0.0-alpha.4`, with no issue or PR mentioning it; not rechecked since.
-- **23 November 2026:** confirmed on the stock v4.2.9 release with time-pinned reads (2 runs), including persistence across a restart, no repair by stock's reindex, repair by the fixed build, and the annotation variant. Committed to this fork as `9841fd7` on `main` (also on `full-patch`).
+- **23 November 2026:** confirmed on the stock v4.2.9 release with time-pinned reads (2 runs), including persistence across a restart, no repair by stock's reindex, repair by the fixed build, and the annotation variant. Committed to this fork as `7306ab1` on `main` (also on `full-patch`).
 - **26 November 2026:** this record written.
 
 ## Related

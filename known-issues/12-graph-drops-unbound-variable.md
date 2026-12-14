@@ -1,6 +1,6 @@
 # 12. A GRAPH block drops a variable the row before it left unbound
 
-Found on 26 November 2026 while fixing bug 11 (`b13dc10`). Confirmed the same day on the stock v4.2.9 release (`3b8d19e649a6`), on the fork's full-patch build and on a build of `b13dc10`, which does not change it. **Fixed by `b3a30bf`.** Not reported to Fluree.
+Found on 26 November 2026 while fixing bug 11 (`b13dc10`). Confirmed the same day on the stock v4.2.9 release (`3b8d19e649a6`), on the fork's full-patch build and on a build of `b13dc10`, which does not change it. **Fixed by `1460413`.** Not reported to Fluree.
 
 **Severity:** wrong answers. A solution loses a binding it should have. A policy that reads the dropped variable after the block sees it unbound (see [Who is affected](#who-is-affected)).
 
@@ -104,13 +104,13 @@ A query or policy condition in which a `GRAPH <iri>` or `GRAPH ?g` block binds a
 
 ## History
 
-- **13 December 2026:** fixed the per-row GRAPH merge by `b3a30bf`, with regression coverage for both query languages and both storage states. Related SERVICE/default-source copies and the subquery null-semantics difference are explicitly recorded above; they are not included in this fix.
+- **13 December 2026:** fixed the per-row GRAPH merge by `1460413`, with regression coverage for both query languages and both storage states. Related SERVICE/default-source copies and the subquery null-semantics difference are explicitly recorded above; they are not included in this fix.
 
-- **26 November 2026:** found while writing bug 11's first fix (`b13dc10`), whose hold could route a plan through this path. Confirmed the same day on stock, on the full-patch build and on `b13dc10`. Recorded as `21ba453` on `fix/bug-11-bind-order` and as `562a685` on `main`; the run on `738a4cc` and the completed record added in `a82e1bb`. Not fixed.
+- **26 November 2026:** found while writing bug 11's first fix (`b13dc10`), whose hold could route a plan through this path. Confirmed the same day on stock, on the full-patch build and on `b13dc10`. Recorded as `21ba453` on `fix/bug-11-bind-order` and as `8e7bf4d` on `main`; the run on `738a4cc` and the completed record added in `ab5181e`. Not fixed.
 
 ## Related
 
-[Bug 11](11-lookup-before-bind.md)'s fix (`5b5f18d` on `main`, first written as `b13dc10`) avoids sending new plans through this path: a lookup with a `GRAPH` block waits for its `BIND` only when every pattern that could run before it binds its variables on every row.
+[Bug 11](11-lookup-before-bind.md)'s fix (`6517dd6` on `main`, first written as `b13dc10`) avoids sending new plans through this path: a lookup with a `GRAPH` block waits for its `BIND` only when every pattern that could run before it binds its variables on every row.
 
 ## Reproduction
 

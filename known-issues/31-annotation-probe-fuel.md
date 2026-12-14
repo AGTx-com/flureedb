@@ -1,7 +1,7 @@
 # 31 — Annotation probes do not charge their candidate and buffering work
 
-Confirmed on stock v4.2.9, rebuilt from the stock import `9e4b4f8`, and on
-`main` at `73f67d5`. Fix: `873ddb6` (tests `7b37f0b`).
+Confirmed on stock v4.2.9, rebuilt from the stock import `4b8fa30`, and on
+`main` at `1d01753`. Fix: `81f22da` (tests `94f322e`).
 
 **Effect.** A query can multiply annotation candidates and retain its entire
 result while paying fuel only for the scans that supplied its inputs. A fuel
@@ -182,4 +182,4 @@ fanout, or use independent execution-time and memory controls. Do not rely on
 its reported fuel to estimate the intermediate result size.
 
 **History.** The missing charges are present in the stock import.
-Fixed by `873ddb6`; regression coverage added in `7b37f0b`.
+Fixed by `81f22da`; regression coverage added in `94f322e`.

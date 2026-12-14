@@ -1,6 +1,6 @@
 # 26 — Named graph scans disappear inside an implicit default union
 
-Status: fixed in this change. Reproduced on candidate `6591902`.
+Status: fixed in this change. Reproduced on candidate `717ee8e`.
 
 An implicit default-graph union must change only default-graph reads. A named
 `GRAPH` scope still resolves through the ledger registry. The executor resolved

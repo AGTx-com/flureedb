@@ -1,6 +1,6 @@
 # 23 — Nested repetition inside a compound property path is unsupported
 
-Confirmed on `main` at `f4de6c2`. This is a query-language compatibility gap,
+Confirmed on `main` at `adaf5de`. This is a query-language compatibility gap,
 not an application model restriction. Fixed by this change; the regressions below pass.
 
 Simple `(ex:a/ex:b)+` already worked. `(ex:children/rdf:rest*/rdf:first)*` and

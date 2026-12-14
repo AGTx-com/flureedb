@@ -1,8 +1,8 @@
 # 2. A named graph's own policy defaults (`f:GraphConfig`) are ignored
 
-Found on 20 November 2026 on v4.2.4, while qualifying per-graph policy defaults as a replacement for an application's own graph-scoping layer. Confirmed on the stock v4.2.9 release (`3b8d19e649a6`) on 23 November 2026, through the CLI and through signed HTTP requests. **Fixed by `9074b1a`** on `main` (`policy: apply each f:GraphConfig's own policy defaults`). Not reported to Fluree.
+Found on 20 November 2026 on v4.2.4, while qualifying per-graph policy defaults as a replacement for an application's own graph-scoping layer. Confirmed on the stock v4.2.9 release (`3b8d19e649a6`) on 23 November 2026, through the CLI and through signed HTTP requests. **Fixed by `713cc1f`** on `main` (`policy: apply each f:GraphConfig's own policy defaults`). Not reported to Fluree.
 
-**Severity: report privately.** Someone who follows Fluree's own "Different policy per graph" example believes a graph is locked when it is open: any identity writes into it and reads all of it. Fluree's docs disagree with each other about whether per-graph policy exists (see [What the standards say](#what-the-standards-say)), so Fluree may answer by correcting a page rather than the engine; it stays a private report either way.
+**Severity: Access control.** Someone who follows Fluree's own "Different policy per graph" example believes a graph is locked when it is open: any identity writes into it and reads all of it. Fluree's docs disagree with each other about whether per-graph policy exists (see [What the standards say](#what-the-standards-say)), so Fluree may answer by correcting a page rather than the engine; it stays a private report either way.
 
 **Cause in brief.** Fluree resolves a write's SHACL settings per graph, but builds its policy from the ledger-wide settings only: the policy context is resolved with no graph (`resolve_effective_config(c, None)`). An `f:GraphConfig` entry's own `f:policyDefaults` therefore never applies, on writes or reads. The fix compiles one policy context per configured graph and judges each fact by the context of the graph it is in.
 
@@ -62,7 +62,7 @@ The controls show that stock applies policy defaults to these requests, signed o
 
 **Not run:** JSON-LD and Cypher reads; `f:GraphConfig` policy classes and `f:policySource` other than the default graph; `#txn-meta` overrides.
 
-**Still unchanged after the fix (not tested).** About ten code paths still check only the ledger-wide root flag, so a root (open) ledger default with a restrictive graph override can skip enforcement there: push staging, `graph_commit_builder.rs:312`, `tx.rs:1987`, `block_fetch.rs:411`, four sites in hydration and two in Cypher procedures. This list was made against the earlier patch and was not rechecked against `9074b1a`.
+**Still unchanged after the fix (not tested).** About ten code paths still check only the ledger-wide root flag, so a root (open) ledger default with a restrictive graph override can skip enforcement there: push staging, `graph_commit_builder.rs:312`, `tx.rs:1987`, `block_fetch.rs:411`, four sites in hydration and two in Cypher procedures. This list was made against the earlier patch and was not rechecked against `713cc1f`.
 
 ## Cause
 
@@ -83,7 +83,7 @@ The fix follows the ledger-config pages.
 
 ## The fix
 
-`9074b1a` on `main`. `PolicyContext` gains compiled graph overrides keyed by target graph IRI. Each fact is judged by the context of the graph it is actually in, never by a value in the request.
+`713cc1f` on `main`. `PolicyContext` gains compiled graph overrides keyed by target graph IRI. Each fact is judged by the context of the graph it is actually in, never by a value in the request.
 - **Writes:** `build_transact_policy_context` compiles one context per `f:GraphConfig` target and shares compiled rules between targets with equal effective defaults. Unconfigured graphs fall back to the ledger group, not to the default graph's override. Modify checks select per flake.
 - **Reads:** a policy view on a ledger with graph overrides uses the same compiled contexts, and the query enforcer (`fluree-db-query/src/policy/enforcer.rs`) selects one by the scanned graph. A `#txn-meta` graph uses an override that targets `f:txnMetaGraph`.
 - `PolicyContext::is_root` is true only if the ledger default and every override are root, so a root ledger default no longer bypasses a restrictive override. Staging, `WHERE` filtering and pushes that carry graph drops use it.
@@ -101,7 +101,7 @@ Express the restriction without a per-graph override, as `docs/security/policy-i
 
 - **20 November 2026:** found on v4.2.4 while qualifying per-graph policy defaults; a correction was written into a private engine patch.
 - **22 November 2026:** ported to v4.2.9. Five code paths new in v4.2.9 that ignored per-graph policy were made to follow it: class lookups under a graph override, the query-result cache key, reasoned queries, pushes that carry drops, and a dropped identity graph (the last is a `full-patch` feature).
-- **23 November 2026:** confirmed on the stock v4.2.9 release through the CLI and through signed HTTP. Reads turned out to be affected too; the earlier description had called it a write-path gap. Committed as `9074b1a` on `main` and `94dc47a` on `full-patch`.
+- **23 November 2026:** confirmed on the stock v4.2.9 release through the CLI and through signed HTTP. Reads turned out to be affected too; the earlier description had called it a write-path gap. Committed as `713cc1f` on `main` and `94dc47a` on `full-patch`.
 - **26 November 2026:** this record written.
 
 ## Related
