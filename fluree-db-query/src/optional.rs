@@ -2322,6 +2322,7 @@ impl OptionalBuilder for AnnotationValueOptionalBuilder {
         let opt_schema: Arc<[VarId]> = Arc::from(vec![self.ann_var].into_boxed_slice());
         let mut pending = Vec::with_capacity(required_batch.len() - start_row);
         for row in start_row..required_batch.len() {
+            crate::annotation_edge_probe::charge_work(ctx, 1)?;
             let key = (
                 self.row_sid(&self.s_src, required_batch, row, view)?,
                 self.row_sid(&self.p_src, required_batch, row, view)?,
@@ -2335,11 +2336,12 @@ impl OptionalBuilder for AnnotationValueOptionalBuilder {
                 pending.push((row, Vec::new()));
                 continue;
             };
-            let anns: Vec<Binding> = maps
-                .anns_for(&s, &p, &o)
-                .iter()
-                .map(|ann| Binding::sid(ann.clone()))
-                .collect();
+            let mut anns = Vec::new();
+            for ann in maps.anns_for(&s, &p, &o) {
+                // One reifier candidate and one retained binding.
+                crate::annotation_edge_probe::charge_work(ctx, 2)?;
+                anns.push(Binding::sid(ann.clone()));
+            }
             if anns.is_empty() {
                 pending.push((row, Vec::new()));
             } else {

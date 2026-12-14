@@ -1,0 +1,206 @@
+{
+  "fuel_floor_cases": [
+    {
+      "case": "tiny-tracked",
+      "before": 1.001,
+      "after": 1.001,
+      "delta": 0.0
+    },
+    {
+      "case": "tiny-limited",
+      "before": 1.001,
+      "after": 1.001,
+      "delta": 0.0
+    },
+    {
+      "case": "range-small",
+      "before": 8.6,
+      "after": 8.6,
+      "delta": 0.0
+    },
+    {
+      "case": "range-large",
+      "before": 7.61,
+      "after": 7.61,
+      "delta": 0.0
+    },
+    {
+      "case": "path",
+      "before": 7.6,
+      "after": 7.6,
+      "delta": 0.0
+    }
+  ],
+  "exact_pins": {
+    "query_floor_before_and_after": 1.0,
+    "denied_policy_transaction_before_and_after": 10.003
+  },
+  "fast_path_cases": [
+    {
+      "case": "count plan (star of two)",
+      "before": [
+        3.0,
+        1.02
+      ],
+      "after": [
+        3.0,
+        1.02
+      ],
+      "delta": [
+        0,
+        0
+      ]
+    },
+    {
+      "case": "whole-graph aggregate (class-anchored)",
+      "before": [
+        1.0,
+        0.01
+      ],
+      "after": [
+        1.0,
+        0.01
+      ],
+      "delta": [
+        0,
+        0
+      ]
+    },
+    {
+      "case": "star with constant objects, ordered top-k",
+      "before": [
+        2.51,
+        1.03
+      ],
+      "after": [
+        2.51,
+        1.03
+      ],
+      "delta": [
+        0,
+        0
+      ]
+    },
+    {
+      "case": "group by object, counted top-k",
+      "before": [
+        2.0,
+        1.01
+      ],
+      "after": [
+        2.0,
+        1.01
+      ],
+      "delta": [
+        0,
+        0
+      ]
+    },
+    {
+      "case": "string-prefix count",
+      "before": [
+        1.34,
+        1.01
+      ],
+      "after": [
+        1.34,
+        1.01
+      ],
+      "delta": [
+        0,
+        0
+      ]
+    },
+    {
+      "case": "label regex with a type check",
+      "before": [
+        2.04,
+        1.02
+      ],
+      "after": [
+        2.04,
+        1.02
+      ],
+      "delta": [
+        0,
+        0
+      ]
+    },
+    {
+      "case": "join, batched subject probe",
+      "before": [
+        3.599,
+        1.619
+      ],
+      "after": [
+        3.599,
+        1.619
+      ],
+      "delta": [
+        0,
+        0
+      ]
+    },
+    {
+      "case": "join, bound-object probe",
+      "before": [
+        3.6,
+        1.62
+      ],
+      "after": [
+        3.6,
+        1.62
+      ],
+      "delta": [
+        0,
+        0
+      ]
+    },
+    {
+      "case": "one-or-more path count",
+      "before": [
+        2.0,
+        1.01
+      ],
+      "after": [
+        2.0,
+        1.01
+      ],
+      "delta": [
+        0,
+        0
+      ]
+    },
+    {
+      "case": "one-or-more path, id lane",
+      "before": [
+        4.3,
+        4.31
+      ],
+      "after": [
+        4.3,
+        4.31
+      ],
+      "delta": [
+        0,
+        0
+      ]
+    },
+    {
+      "case": "geo search",
+      "before": [
+        2.0,
+        1.01
+      ],
+      "after": [
+        2.0,
+        1.01
+      ],
+      "delta": [
+        0,
+        0
+      ]
+    }
+  ],
+  "changed_pins": []
+}

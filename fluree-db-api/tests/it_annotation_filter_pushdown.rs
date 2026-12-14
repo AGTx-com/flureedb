@@ -370,8 +370,9 @@ fn find_op<'a>(node: &'a JsonValue, op: &str) -> Option<&'a JsonValue> {
 /// Scoped `FLUREE_ANNOTATION_LANE`, restored on drop, serialized against any
 /// other test in this binary that pins a lane. Results are lane-invariant, so
 /// a concurrent annotation test seeing a pinned lane still gets its answer;
-/// only a test asserting a *lane* would be disturbed, and this is the only one.
-struct LanePin {
+/// tests asserting a *lane* must share this guard. The annotation fuel suite
+/// uses `natural()` to hold the same lock with the override cleared.
+pub(super) struct LanePin {
     _guard: std::sync::MutexGuard<'static, ()>,
     prev: Option<String>,
 }
@@ -381,14 +382,25 @@ impl LanePin {
         Self::lane("chain")
     }
 
+    pub(super) fn natural() -> Self {
+        Self::with_override(None)
+    }
+
     fn lane(name: &str) -> Self {
+        Self::with_override(Some(name))
+    }
+
+    fn with_override(name: Option<&str>) -> Self {
         static LOCK: std::sync::OnceLock<std::sync::Mutex<()>> = std::sync::OnceLock::new();
         let guard = LOCK
             .get_or_init(|| std::sync::Mutex::new(()))
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let prev = std::env::var("FLUREE_ANNOTATION_LANE").ok();
-        std::env::set_var("FLUREE_ANNOTATION_LANE", name);
+        match name {
+            Some(name) => std::env::set_var("FLUREE_ANNOTATION_LANE", name),
+            None => std::env::remove_var("FLUREE_ANNOTATION_LANE"),
+        }
         Self {
             _guard: guard,
             prev,

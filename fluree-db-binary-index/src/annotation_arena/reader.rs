@@ -55,6 +55,7 @@ use super::format::{
     AnnotationReverseBranch, AnnotationReverseBranchEntry, AnnotationReverseLeaf,
 };
 use fluree_db_core::same_t::supersedes;
+use fluree_db_core::tracking::schedule::{INDEX_TOUCH_MICRO_FUEL, PER_ROW_MICRO_FUEL};
 use fluree_db_core::{
     storage::ContentStore, AnnotationIndexRoot, ContentId, EdgeKey, Result as CoreResult, Sid,
 };
@@ -146,10 +147,30 @@ impl<'a, S: ContentStore + ?Sized> AnnotationArenaReader<'a, S> {
         edges: &[EdgeKey],
         as_of_t: i64,
     ) -> CoreResult<Vec<Vec<Sid>>> {
+        self.current_annotations_batch_with_budget(edges, as_of_t, |_| {
+            Ok::<_, fluree_db_core::Error>(())
+        })
+        .await
+    }
+
+    /// Budgeted query variant. `charge` receives micro-fuel before each
+    /// index touch and row visit, and zero at cancellation checkpoints.
+    /// Callers should bound the probe slice to bound the key-sort interval.
+    pub async fn current_annotations_batch_with_budget<E>(
+        &self,
+        edges: &[EdgeKey],
+        as_of_t: i64,
+        mut charge: impl FnMut(u64) -> Result<(), E>,
+    ) -> Result<Vec<Vec<Sid>>, E>
+    where
+        E: From<fluree_db_core::Error>,
+    {
+        charge(edges.len() as u64 * PER_ROW_MICRO_FUEL)?;
         let mut out: Vec<Vec<Sid>> = vec![Vec::new(); edges.len()];
         if edges.is_empty() {
             return Ok(out);
         }
+        charge(INDEX_TOUCH_MICRO_FUEL)?;
         let branch = self.load_forward_branch().await?;
 
         // Probe keys in `EdgeKey` order; the branch is sorted by
@@ -159,11 +180,14 @@ impl<'a, S: ContentStore + ?Sized> AnnotationArenaReader<'a, S> {
         order.sort_by(|&a, &b| edges[a].cmp(&edges[b]));
 
         let leaves = &branch.leaves;
-        let mut bi = 0usize;
+        let mut bi = leaves.partition_point(|leaf| leaf.last_edge < edges[order[0]]);
+        let mut highest_charged_leaf = None;
         for &idx in &order {
+            charge(0)?;
             let edge = &edges[idx];
             // Advance past leaves that end before this edge.
             while bi < leaves.len() && leaves[bi].last_edge < *edge {
+                charge(PER_ROW_MICRO_FUEL)?;
                 bi += 1;
             }
             // An edge's annotations can span consecutive leaves (one
@@ -172,9 +196,22 @@ impl<'a, S: ContentStore + ?Sized> AnnotationArenaReader<'a, S> {
             // monotonic `bi` cursor.
             let mut j = bi;
             while j < leaves.len() && leaves[j].first_edge <= *edge {
+                charge(PER_ROW_MICRO_FUEL)?;
                 if leaves[j].last_edge >= *edge {
+                    // Sorted keys revisit cached leaves. Price each distinct
+                    // leaf once per call, independently of cache warmth.
+                    if highest_charged_leaf.is_none_or(|last| j > last) {
+                        charge(INDEX_TOUCH_MICRO_FUEL)?;
+                        highest_charged_leaf = Some(j);
+                    }
                     let leaf = self.load_forward_leaf(&leaves[j].leaf_cid).await?;
-                    collect_live_anns_from_forward_leaf(&leaf, edge, as_of_t, &mut out[idx]);
+                    collect_live_anns_from_forward_leaf_with_budget(
+                        &leaf,
+                        edge,
+                        as_of_t,
+                        &mut out[idx],
+                        &mut charge,
+                    )?;
                 }
                 j += 1;
             }
@@ -358,7 +395,27 @@ impl<'a, S: ContentStore + ?Sized> AnnotationArenaReader<'a, S> {
     /// that encodes the reifiers touches the subject dictionary
     /// sequentially instead of at random.
     pub async fn reverse_leaf_entries(&self) -> CoreResult<Vec<AnnotationReverseBranchEntry>> {
-        Ok(self.load_reverse_branch().await?.leaves.clone())
+        self.reverse_leaf_entries_with_budget(|_| Ok::<_, fluree_db_core::Error>(()))
+            .await
+    }
+
+    /// Budgeted itinerary construction; do not clone the entire branch's
+    /// entries before the query has had a chance to stop the walk.
+    pub async fn reverse_leaf_entries_with_budget<E>(
+        &self,
+        mut charge: impl FnMut(u64) -> Result<(), E>,
+    ) -> Result<Vec<AnnotationReverseBranchEntry>, E>
+    where
+        E: From<fluree_db_core::Error>,
+    {
+        charge(INDEX_TOUCH_MICRO_FUEL)?;
+        let branch = self.load_reverse_branch().await?;
+        let mut entries = Vec::new();
+        for entry in &branch.leaves {
+            charge(PER_ROW_MICRO_FUEL)?;
+            entries.push(entry.clone());
+        }
+        Ok(entries)
     }
 
     /// Live `(edge, ann)` pairs of one reverse leaf at `as_of_t`, in
@@ -371,7 +428,26 @@ impl<'a, S: ContentStore + ?Sized> AnnotationArenaReader<'a, S> {
         cid: &ContentId,
         as_of_t: i64,
     ) -> CoreResult<Vec<(EdgeKey, Sid)>> {
+        self.live_pairs_in_reverse_leaf_with_budget(cid, as_of_t, |_| {
+            Ok::<_, fluree_db_core::Error>(())
+        })
+        .await
+    }
+
+    /// Budgeted reverse-leaf walk, including invisible history events.
+    /// The callback has the same contract as the budgeted forward probe.
+    pub async fn live_pairs_in_reverse_leaf_with_budget<E>(
+        &self,
+        cid: &ContentId,
+        as_of_t: i64,
+        mut charge: impl FnMut(u64) -> Result<(), E>,
+    ) -> Result<Vec<(EdgeKey, Sid)>, E>
+    where
+        E: From<fluree_db_core::Error>,
+    {
+        charge(INDEX_TOUCH_MICRO_FUEL)?;
         let bytes = self.store.get(cid).await?;
+        charge(0)?;
         let leaf = AnnotationReverseLeaf::decode(&bytes).map_err(|e| {
             fluree_db_core::Error::invalid_index(format!("annotation reverse leaf decode: {e}"))
         })?;
@@ -382,12 +458,14 @@ impl<'a, S: ContentStore + ?Sized> AnnotationArenaReader<'a, S> {
             let group = &rows[i];
             let mut latest_visible: Option<bool> = None;
             while i < rows.len() && rows[i].ann == group.ann && rows[i].edge == group.edge {
+                charge(PER_ROW_MICRO_FUEL)?;
                 if rows[i].t <= as_of_t {
                     latest_visible = Some(rows[i].op);
                 }
                 i += 1;
             }
             if latest_visible == Some(true) {
+                charge(PER_ROW_MICRO_FUEL)?;
                 out.push((group.edge.clone(), group.ann.clone()));
             }
         }
@@ -506,6 +584,19 @@ fn collect_live_anns_from_forward_leaf(
     as_of_t: i64,
     out: &mut Vec<Sid>,
 ) {
+    collect_live_anns_from_forward_leaf_with_budget(leaf, edge, as_of_t, out, &mut |_| {
+        Ok::<_, std::convert::Infallible>(())
+    })
+    .unwrap();
+}
+
+fn collect_live_anns_from_forward_leaf_with_budget<E>(
+    leaf: &AnnotationForwardLeaf,
+    edge: &EdgeKey,
+    as_of_t: i64,
+    out: &mut Vec<Sid>,
+    charge: &mut impl FnMut(u64) -> Result<(), E>,
+) -> Result<(), E> {
     let rows = &leaf.rows;
     // Skip rows below `edge`.
     let start = rows.partition_point(|r| r.edge < *edge);
@@ -515,6 +606,7 @@ fn collect_live_anns_from_forward_leaf(
         let group_ann = rows[i].ann.clone();
         let mut latest_visible: Option<bool> = None;
         while i < rows.len() && rows[i].edge == *edge && rows[i].ann == group_ann {
+            charge(PER_ROW_MICRO_FUEL)?;
             if rows[i].t <= as_of_t {
                 // Sorted by `op_order` within the group, so the last row
                 // at or before `as_of_t` is the latest visible event.
@@ -523,9 +615,11 @@ fn collect_live_anns_from_forward_leaf(
             i += 1;
         }
         if latest_visible == Some(true) {
+            charge(PER_ROW_MICRO_FUEL)?;
             out.push(group_ann);
         }
     }
+    Ok(())
 }
 
 /// Merge indexed + novelty events for one edge under one visibility
@@ -1161,5 +1255,136 @@ mod tests {
         // Empty input is a clean no-op.
         let empty = reader.current_annotations_batch(&[], 100).await.unwrap();
         assert!(empty.is_empty());
+    }
+
+    #[tokio::test]
+    async fn arena_budgets_stop_inside_invisible_history_groups() {
+        let mut flakes = Vec::new();
+        for t in 1..=64 {
+            flakes.extend(make_bundle(
+                "ann",
+                "subject",
+                "edge",
+                "object",
+                t,
+                t % 2 == 1,
+            ));
+        }
+        let store = MemoryContentStore::new();
+        let root = build_and_store(&flakes, 4096, &store).await;
+        let reader = AnnotationArenaReader::new(&root, &store);
+        let edge = edge_of("subject", "edge", "object");
+        let mut charged = 0;
+        let mut budget = |units| {
+            charged += units;
+            if charged > 25 {
+                Err(fluree_db_core::Error::invalid_index(
+                    "test budget exhausted",
+                ))
+            } else {
+                Ok(())
+            }
+        };
+        let result = reader
+            .current_annotations_batch_with_budget(&[edge], 0, &mut budget)
+            .await;
+        assert!(result
+            .unwrap_err()
+            .to_string()
+            .contains("test budget exhausted"));
+        assert_eq!(charged, 26, "stop within history, before any live output");
+
+        let cid = &reader.reverse_leaf_entries().await.unwrap()[0].leaf_cid;
+        let mut charged = 0;
+        let result = reader
+            .live_pairs_in_reverse_leaf_with_budget(cid, 0, |units| {
+                charged += units;
+                if charged > 25 {
+                    Err(fluree_db_core::Error::invalid_index(
+                        "test budget exhausted",
+                    ))
+                } else {
+                    Ok(())
+                }
+            })
+            .await;
+        assert!(result
+            .unwrap_err()
+            .to_string()
+            .contains("test budget exhausted"));
+        assert_eq!(charged, 26, "reverse history also stops before output");
+    }
+
+    #[tokio::test]
+    async fn forward_budget_charges_one_touch_per_leaf_per_call() {
+        let mut flakes = Vec::new();
+        let mut edges = Vec::new();
+        for i in 0..64 {
+            let subject = format!("subject{i:03}");
+            flakes.extend(make_bundle(
+                &format!("ann{i:03}"),
+                &subject,
+                "edge",
+                "object",
+                1,
+                true,
+            ));
+            edges.push(edge_of(&subject, "edge", "object"));
+        }
+        let store = MemoryContentStore::new();
+        let root = build_and_store(&flakes, 4096, &store).await;
+        let reader = AnnotationArenaReader::new(&root, &store);
+        // Repeat the call on a warm reader: each batch pays its logical touches,
+        // but multiple keys in a batch must not each pay for the same leaf.
+        for _ in 0..2 {
+            let mut fuel = 0;
+            let rows = reader
+                .current_annotations_batch_with_budget(&edges, 1, |units| {
+                    fuel += units;
+                    Ok::<_, fluree_db_core::Error>(())
+                })
+                .await
+                .unwrap();
+            assert!(rows.iter().all(|anns| anns.len() == 1));
+            // One key, branch visit, history event and live pair per edge;
+            // one branch touch and one distinct leaf touch for the call.
+            assert_eq!(fuel, 64 * 4 + 2 * 10);
+        }
+    }
+
+    #[tokio::test]
+    async fn forward_budget_seeks_past_leaves_before_a_late_chunk() {
+        let mut flakes = Vec::new();
+        for i in 0..64 {
+            flakes.extend(make_bundle(
+                &format!("ann{i:03}"),
+                &format!("subject{i:03}"),
+                "edge",
+                "object",
+                1,
+                true,
+            ));
+        }
+        let store = MemoryContentStore::new();
+        let root = build_and_store(&flakes, 1, &store).await;
+        let reader = AnnotationArenaReader::new(&root, &store);
+        let mut fuel = 0;
+        let rows = reader
+            .current_annotations_batch_with_budget(
+                &[edge_of("subject063", "edge", "object")],
+                1,
+                |units| {
+                    fuel += units;
+                    Ok::<_, fluree_db_core::Error>(())
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(rows[0], vec![ann_sid("ann063")]);
+        assert_eq!(
+            fuel,
+            4 + 2 * 10,
+            "earlier leaves must not be walked by this chunk"
+        );
     }
 }
